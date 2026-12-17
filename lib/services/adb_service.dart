@@ -51,18 +51,23 @@ class AdbService {
     cancellation: cancellation,
   );
 
+  Future<Process> startDevice(String serial, List<String> arguments) =>
+      _start(['-s', serial, ...arguments]);
+
+  Future<Process> _start(List<String> arguments) => Process.start(
+    tools.adb,
+    arguments,
+    environment: tools.environment,
+    workingDirectory: tools.directory,
+  );
+
   Future<String> _run(
     List<String> arguments, {
     Duration timeout = const Duration(seconds: 10),
     AdbCancellation? cancellation,
   }) async {
     cancellation?.check();
-    final process = await Process.start(
-      tools.adb,
-      arguments,
-      environment: tools.environment,
-      workingDirectory: tools.directory,
-    );
+    final process = await _start(arguments);
     cancellation?.attach(process);
     final stdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))

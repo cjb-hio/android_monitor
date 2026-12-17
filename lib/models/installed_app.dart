@@ -2,6 +2,7 @@ typedef InstalledApp = ({
   String packageName,
   String? versionCode,
   bool isSystem,
+  int? uid,
 });
 
 typedef InstalledApps = ({int userId, List<InstalledApp> apps});

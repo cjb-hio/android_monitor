@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/device.dart';
 import '../view_models/device_view_model.dart';
 import 'app_management_page.dart';
+import 'logcat_page.dart';
 import 'remote_device_dialog.dart';
 
 const _ink = Color(0xFF17252C);
@@ -127,6 +128,7 @@ class _DevicePageState extends ConsumerState<DevicePage> {
                           onRefresh: viewModel.refresh,
                           onAddRemote: _addRemote,
                           onDisconnect: _disconnect,
+                          canDisconnect: viewModel.canDisconnect,
                         ),
                       ),
                       const VerticalDivider(
@@ -136,7 +138,7 @@ class _DevicePageState extends ConsumerState<DevicePage> {
                       ),
                       Expanded(
                         child: DefaultTabController(
-                          length: 2,
+                          length: 3,
                           child: device == null
                               ? const _EmptyWorkspace()
                               : _Workspace(
@@ -166,12 +168,14 @@ class _DeviceSidebar extends StatelessWidget {
     required this.onRefresh,
     required this.onAddRemote,
     required this.onDisconnect,
+    required this.canDisconnect,
   });
   final DeviceViewState state;
   final ValueChanged<String> onSelect;
   final VoidCallback onRefresh;
   final VoidCallback onAddRemote;
   final ValueChanged<String> onDisconnect;
+  final bool Function(String serial) canDisconnect;
 
   @override
   Widget build(BuildContext context) {
@@ -290,7 +294,8 @@ class _DeviceSidebar extends StatelessWidget {
                         onSelect: () => onSelect(device.serial),
                         onDisconnect:
                             state.disconnectingSerial == null &&
-                                device.kind == ConnectionKind.remote
+                                device.kind == ConnectionKind.remote &&
+                                canDisconnect(device.serial)
                             ? () => onDisconnect(device.serial)
                             : null,
                         disconnecting:
@@ -531,6 +536,7 @@ class _Workspace extends StatelessWidget {
             tabs: [
               Tab(text: '概览'),
               Tab(text: '应用管理'),
+              Tab(text: '日志'),
             ],
           ),
         ),
@@ -540,6 +546,11 @@ class _Workspace extends StatelessWidget {
               _DeviceOverview(device: device, available: available),
               AppManagementPage(
                 key: ValueKey(device.serial),
+                device: device,
+                available: available,
+              ),
+              LogcatPage(
+                key: ValueKey('log-${device.serial}'),
                 device: device,
                 available: available,
               ),

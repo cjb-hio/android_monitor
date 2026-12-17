@@ -75,12 +75,14 @@ class AppRepository {
       ]);
       final packages = _parsePackages(outputs[0]);
       final system = _parsePackages(outputs[1]);
+      final uids = await _readUids(serial, userId, entry.cancellation);
       final apps = [
         for (final item in packages.entries)
           (
             packageName: item.key,
             versionCode: item.value,
             isSystem: system.containsKey(item.key),
+            uid: uids[item.key],
           ),
       ]..sort((a, b) => a.packageName.compareTo(b.packageName));
       entry.snapshot = AppCatalogSnapshot(
@@ -104,6 +106,36 @@ class AppRepository {
       packages[match[1]!] = match[2];
     }
     return packages;
+  }
+
+  Future<Map<String, int>> _readUids(
+    String serial,
+    String userId,
+    AdbCancellation cancellation,
+  ) async {
+    try {
+      final output = await adb.runDevice(serial, [
+        'shell',
+        'pm',
+        'list',
+        'packages',
+        '-U',
+        '--user',
+        userId,
+      ], cancellation: cancellation);
+      final pattern = RegExp(
+        r'^package:([A-Za-z0-9_.]+)\s+uid:(\d+)',
+        multiLine: true,
+      );
+      return {
+        for (final match in pattern.allMatches(output))
+          match[1]!: int.parse(match[2]!),
+      };
+    } on AdbException {
+      // Older devices may not provide UIDs. The application list is still usable.
+      cancellation.check();
+      return {};
+    }
   }
 
   Future<String?> versionName(String serial, String packageName) async {

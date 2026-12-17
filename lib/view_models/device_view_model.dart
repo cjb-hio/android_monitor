@@ -38,7 +38,7 @@ class DeviceViewModel extends Notifier<DeviceViewState> {
       unawaited(devices.cancel());
       unawaited(projections.cancel());
     });
-    final snapshot = services.devices.snapshot;
+    final snapshot = _withLogHistory(services.devices.snapshot);
     return (
       snapshot: snapshot,
       selectedSerial: snapshot.devices.firstOrNull?.serial,
@@ -48,6 +48,7 @@ class DeviceViewModel extends Notifier<DeviceViewState> {
   }
 
   void _onDevices(DeviceSnapshot snapshot) {
+    snapshot = _withLogHistory(snapshot);
     final selected =
         snapshot.find(state.selectedSerial)?.serial ??
         snapshot.devices.firstOrNull?.serial;
@@ -58,6 +59,30 @@ class DeviceViewModel extends Notifier<DeviceViewState> {
       disconnectingSerial: state.disconnectingSerial,
     );
   }
+
+  DeviceSnapshot _withLogHistory(DeviceSnapshot snapshot) {
+    final retained = _services.logs.retainedDevices.where(
+      (device) => snapshot.find(device.serial) == null,
+    );
+    return DeviceSnapshot(
+      devices: List.unmodifiable([
+        ...snapshot.devices,
+        for (final device in retained)
+          (
+            serial: device.serial,
+            name: device.name,
+            status: ConnectionStatus.offline,
+            kind: device.kind,
+            rawStatus: 'offline',
+          ),
+      ]),
+      error: snapshot.error,
+      loading: snapshot.loading,
+    );
+  }
+
+  bool canDisconnect(String serial) =>
+      _services.devices.snapshot.find(serial) != null;
 
   void select(String serial) {
     if (state.snapshot.find(serial) == null) return;

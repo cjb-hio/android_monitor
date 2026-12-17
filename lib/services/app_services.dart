@@ -6,6 +6,8 @@ import 'app_repository.dart';
 import 'app_task_manager.dart';
 import 'bundled_tools.dart';
 import 'device_repository.dart';
+import 'log_session_manager.dart';
+import 'logcat_service.dart';
 import 'projection_manager.dart';
 
 class AppServices {
@@ -19,6 +21,7 @@ class AppServices {
       ProjectionManager(tools),
       applications,
       AppTaskManager(applications),
+      LogSessionManager(LogcatService(adb), applications),
     );
   }
 
@@ -27,11 +30,13 @@ class AppServices {
     this.projections,
     this.applications,
     this.appTasks,
+    this.logs,
   ) {
     _deviceSubscription = devices.updates.listen((snapshot) {
       projections.handleDevices(snapshot);
       applications.handleDevices(snapshot);
       appTasks.handleDevices(snapshot);
+      logs.handleDevices(snapshot);
     });
   }
 
@@ -39,6 +44,7 @@ class AppServices {
   final ProjectionManager projections;
   final AppRepository applications;
   final AppTaskManager appTasks;
+  final LogSessionManager logs;
   late final StreamSubscription<DeviceSnapshot> _deviceSubscription;
   Future<void>? _closing;
 
@@ -49,12 +55,14 @@ class AppServices {
   Future<void> _close() async {
     final projectionsClosed = projections.close();
     final tasksClosed = appTasks.close();
+    final logsClosed = logs.close();
     final applicationsClosed = applications.close();
     await _deviceSubscription.cancel();
     await Future.wait([
       devices.close(),
       projectionsClosed,
       tasksClosed,
+      logsClosed,
       applicationsClosed,
     ]);
   }
