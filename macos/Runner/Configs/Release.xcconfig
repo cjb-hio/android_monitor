@@ -1,2 +1,9 @@
 #include "../../Flutter/Flutter-Release.xcconfig"
 #include "Warnings.xcconfig"
+
+// Build a native package per Mac architecture. Xcode 27's lipo cannot verify
+// multiple architectures in the invocation used by the current Flutter SDK.
+ANDROID_MONITOR_ARCH_arm64 = arm64
+ANDROID_MONITOR_ARCH_arm64e = arm64
+ANDROID_MONITOR_ARCH_x86_64 = x86_64
+ARCHS = $(ANDROID_MONITOR_ARCH_$(NATIVE_ARCH_ACTUAL))

@@ -1,17 +1,26 @@
 # android_monitor
 
-安卓调试助手
+安卓调试助手。通过内置 ADB 管理 USB 与远程 Android 设备，使用 scrcpy 独立窗口投屏。
 
-## Getting Started
+## 开发和构建
 
-This project is a starting point for a Flutter application.
+需要安装 Flutter Desktop 及目标平台的构建工具。支持 macOS（Apple Silicon、Intel，最低 12.0）、Windows x64 和 Linux x64。
 
-A few resources to get you started if this is your first Flutter project:
+```sh
+flutter pub get
+flutter run -d macos
+flutter build macos --release
+```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+Windows 和 Linux 在对应系统上运行 `flutter run -d windows` 或 `flutter run -d linux`，发布包使用 `flutter build windows` 或 `flutter build linux` 构建。macOS Release 默认生成当前主机架构的应用。
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+首次构建会下载并校验 scrcpy 5.1 官方对应平台发行包（包含 ADB 37.0.4），随后将工具及许可证装入发布目录。下载缓存保存在 `.dart_tool/android-tools`，使用系统 `tar` 解包。需要代理时，在构建进程的环境中配置 `HTTPS_PROXY` 和 `HTTP_PROXY`，例如 `http://127.0.0.1:7897`。
+
+## 使用
+
+- USB 设备开启 USB 调试并授权后，自动出现在设备列表中。
+- 远程设备使用已有的 ADB `IP:端口` 地址添加。
+- 选择已连接设备后点击「投屏」，打开该设备的 scrcpy 独立窗口。可逐个启动不同设备的投屏。
+- Windows USB 驱动及 Linux USB 设备权限由系统提供，必要时按系统要求配置。
+
+[首版业务计划](docs/adb-business-plan.md) · [内置工具来源和许可证](tool/licenses/README.md)
