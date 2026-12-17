@@ -17,6 +17,8 @@ class AdbCancellation {
   final _processes = <Process>{};
   String? _reason;
 
+  String? get reason => _reason;
+
   void check() {
     if (_reason != null) throw AdbException(_reason!);
   }
@@ -51,6 +53,18 @@ class AdbService {
     cancellation: cancellation,
   );
 
+  Future<String> runDeviceRaw(
+    String serial,
+    List<String> arguments, {
+    Duration timeout = const Duration(seconds: 10),
+    AdbCancellation? cancellation,
+  }) => _run(
+    ['-s', serial, ...arguments],
+    timeout: timeout,
+    cancellation: cancellation,
+    raw: true,
+  );
+
   Future<Process> startDevice(String serial, List<String> arguments) =>
       _start(['-s', serial, ...arguments]);
 
@@ -65,12 +79,13 @@ class AdbService {
     List<String> arguments, {
     Duration timeout = const Duration(seconds: 10),
     AdbCancellation? cancellation,
+    bool raw = false,
   }) async {
     cancellation?.check();
     final process = await _start(arguments);
     cancellation?.attach(process);
     final stdout = process.stdout
-        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(Utf8Decoder(allowMalformed: !raw))
         .join();
     final stderr = process.stderr
         .transform(const Utf8Decoder(allowMalformed: true))
@@ -89,7 +104,7 @@ class AdbService {
           error.trim().isNotEmpty ? error.trim() : output.trim(),
         );
       }
-      return output.trim();
+      return raw ? output : output.trim();
     } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
       await process.exitCode;

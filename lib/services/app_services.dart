@@ -6,6 +6,8 @@ import 'app_repository.dart';
 import 'app_task_manager.dart';
 import 'bundled_tools.dart';
 import 'device_repository.dart';
+import 'file_repository.dart';
+import 'file_task_manager.dart';
 import 'log_session_manager.dart';
 import 'logcat_service.dart';
 import 'projection_manager.dart';
@@ -16,12 +18,15 @@ class AppServices {
     final adb = AdbService(tools);
     final devices = DeviceRepository(adb);
     final applications = AppRepository(adb, () => devices.snapshot);
+    final files = FileRepository(adb, () => devices.snapshot);
     return AppServices._(
       devices,
       ProjectionManager(tools),
       applications,
       AppTaskManager(applications),
       LogSessionManager(LogcatService(adb), applications),
+      files,
+      FileTaskManager(files),
     );
   }
 
@@ -31,12 +36,16 @@ class AppServices {
     this.applications,
     this.appTasks,
     this.logs,
+    this.files,
+    this.fileTasks,
   ) {
     _deviceSubscription = devices.updates.listen((snapshot) {
       projections.handleDevices(snapshot);
       applications.handleDevices(snapshot);
       appTasks.handleDevices(snapshot);
       logs.handleDevices(snapshot);
+      files.handleDevices(snapshot);
+      fileTasks.handleDevices(snapshot);
     });
   }
 
@@ -45,6 +54,8 @@ class AppServices {
   final AppRepository applications;
   final AppTaskManager appTasks;
   final LogSessionManager logs;
+  final FileRepository files;
+  final FileTaskManager fileTasks;
   late final StreamSubscription<DeviceSnapshot> _deviceSubscription;
   Future<void>? _closing;
 
@@ -57,6 +68,8 @@ class AppServices {
     final tasksClosed = appTasks.close();
     final logsClosed = logs.close();
     final applicationsClosed = applications.close();
+    final fileTasksClosed = fileTasks.close();
+    final filesClosed = files.close();
     await _deviceSubscription.cancel();
     await Future.wait([
       devices.close(),
@@ -64,6 +77,8 @@ class AppServices {
       tasksClosed,
       logsClosed,
       applicationsClosed,
+      fileTasksClosed,
+      filesClosed,
     ]);
   }
 }
