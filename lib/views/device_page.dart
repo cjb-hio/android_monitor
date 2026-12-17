@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/device.dart';
 import '../view_models/device_view_model.dart';
+import 'app_management_page.dart';
 import 'remote_device_dialog.dart';
 
 const _ink = Color(0xFF17252C);
@@ -134,14 +135,17 @@ class _DevicePageState extends ConsumerState<DevicePage> {
                         color: _line,
                       ),
                       Expanded(
-                        child: device == null
-                            ? const _EmptyWorkspace()
-                            : _Workspace(
-                                device: device,
-                                projection: state.projections[device.serial],
-                                available: state.snapshot.available,
-                                onProject: viewModel.projectSelected,
-                              ),
+                        child: DefaultTabController(
+                          length: 2,
+                          child: device == null
+                              ? const _EmptyWorkspace()
+                              : _Workspace(
+                                  device: device,
+                                  projection: state.projections[device.serial],
+                                  available: state.snapshot.available,
+                                  onProject: viewModel.projectSelected,
+                                ),
+                        ),
                       ),
                     ],
                   );
@@ -431,7 +435,7 @@ class _EmptyWorkspace extends StatelessWidget {
   );
 }
 
-class _Workspace extends ConsumerWidget {
+class _Workspace extends StatelessWidget {
   const _Workspace({
     required this.device,
     required this.projection,
@@ -444,83 +448,125 @@ class _Workspace extends ConsumerWidget {
   final VoidCallback onProject;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final canProject = available && device.status == ConnectionStatus.connected;
-    final AsyncValue<DeviceDetails?> details =
-        device.status == ConnectionStatus.connected
-        ? ref.watch(deviceDetailsProvider(device.serial))
-        : const AsyncData<DeviceDetails?>(null);
     final projectionLabel = switch (projection) {
       ProjectionStatus.starting => '启动中',
       ProjectionStatus.running => '正在投屏',
       ProjectionStatus.stopping => '结束中',
       null => '投屏',
     };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 16),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE4F1EB),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: const Icon(
+                  Icons.smartphone_rounded,
+                  color: _green,
+                  size: 27,
+                ),
+              ),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      device.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                        color: _ink,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 9,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          _kindLabel(device.kind),
+                          style: const TextStyle(color: _muted),
+                        ),
+                        _StatusIndicator(device: device),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              FilledButton.icon(
+                onPressed: canProject && projection != ProjectionStatus.stopping
+                    ? onProject
+                    : null,
+                icon: Icon(
+                  projection != null
+                      ? Icons.cast_connected_rounded
+                      : Icons.cast_rounded,
+                  size: 19,
+                ),
+                label: Text(projectionLabel),
+              ),
+            ],
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 20),
+          child: TabBar(
+            isScrollable: true,
+            tabAlignment: TabAlignment.start,
+            tabs: [
+              Tab(text: '概览'),
+              Tab(text: '应用管理'),
+            ],
+          ),
+        ),
+        Expanded(
+          child: TabBarView(
+            children: [
+              _DeviceOverview(device: device, available: available),
+              AppManagementPage(
+                key: ValueKey(device.serial),
+                device: device,
+                available: available,
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DeviceOverview extends ConsumerWidget {
+  const _DeviceOverview({required this.device, required this.available});
+
+  final AndroidDevice device;
+  final bool available;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final canProject = available && device.status == ConnectionStatus.connected;
+    final AsyncValue<DeviceDetails?> details =
+        device.status == ConnectionStatus.connected
+        ? ref.watch(deviceDetailsProvider(device.serial))
+        : const AsyncData<DeviceDetails?>(null);
     return ListView(
       padding: const EdgeInsets.all(24),
       children: [
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              width: 46,
-              height: 46,
-              decoration: BoxDecoration(
-                color: const Color(0xFFE4F1EB),
-                borderRadius: BorderRadius.circular(11),
-              ),
-              child: const Icon(
-                Icons.smartphone_rounded,
-                color: _green,
-                size: 27,
-              ),
-            ),
-            const SizedBox(width: 13),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    device.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w700,
-                      color: _ink,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Wrap(
-                    spacing: 9,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Text(
-                        _kindLabel(device.kind),
-                        style: const TextStyle(color: _muted),
-                      ),
-                      _StatusIndicator(device: device),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            FilledButton.icon(
-              onPressed: canProject && projection != ProjectionStatus.stopping
-                  ? onProject
-                  : null,
-              icon: Icon(
-                projection != null
-                    ? Icons.cast_connected_rounded
-                    : Icons.cast_rounded,
-                size: 19,
-              ),
-              label: Text(projectionLabel),
-            ),
-          ],
-        ),
-        const SizedBox(height: 27),
         const Text(
           '设备概览',
           style: TextStyle(

@@ -21,6 +21,7 @@ Windows 和 Linux 在对应系统上运行 `flutter run -d windows` 或 `flutter
 - USB 设备开启 USB 调试并授权后，自动出现在设备列表中。
 - 远程设备使用已有的 ADB IP 或 `IP:端口` 地址添加，省略端口时默认使用 `5555`。
 - 选择已连接设备后点击「投屏」，打开该设备的 scrcpy 独立窗口。可逐个启动不同设备的投屏。
+- 打开「应用管理」标签页，按包名和应用类型查看应用，选择 APK 安装，或对已有应用执行启动、停止、卸载和清除数据。任务状态按设备显示。
 - Windows USB 驱动及 Linux USB 设备权限由系统提供，必要时按系统要求配置。
 
-[首版业务计划](docs/adb-business-plan.md) · [内置工具来源和许可证](tool/licenses/README.md)
+[业务计划](docs/adb-business-plan.md) · [内置工具来源和许可证](tool/licenses/README.md)

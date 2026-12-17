@@ -13,17 +13,57 @@ class AdbException implements Exception {
   String toString() => message;
 }
 
+class AdbCancellation {
+  final _processes = <Process>{};
+  String? _reason;
+
+  void check() {
+    if (_reason != null) throw AdbException(_reason!);
+  }
+
+  void attach(Process process) {
+    _processes.add(process);
+    if (_reason != null) process.kill(ProcessSignal.sigkill);
+  }
+
+  void detach(Process process) => _processes.remove(process);
+
+  void cancel(String reason) {
+    _reason ??= reason;
+    for (final process in _processes) {
+      process.kill(ProcessSignal.sigkill);
+    }
+  }
+}
+
 class AdbService {
   const AdbService(this.tools);
   final BundledTools tools;
 
-  Future<String> _run(List<String> arguments) async {
+  Future<String> runDevice(
+    String serial,
+    List<String> arguments, {
+    Duration timeout = const Duration(seconds: 10),
+    AdbCancellation? cancellation,
+  }) => _run(
+    ['-s', serial, ...arguments],
+    timeout: timeout,
+    cancellation: cancellation,
+  );
+
+  Future<String> _run(
+    List<String> arguments, {
+    Duration timeout = const Duration(seconds: 10),
+    AdbCancellation? cancellation,
+  }) async {
+    cancellation?.check();
     final process = await Process.start(
       tools.adb,
       arguments,
       environment: tools.environment,
       workingDirectory: tools.directory,
     );
+    cancellation?.attach(process);
     final stdout = process.stdout
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();
@@ -31,10 +71,15 @@ class AdbService {
         .transform(const Utf8Decoder(allowMalformed: true))
         .join();
     try {
-      await process.exitCode.timeout(const Duration(seconds: 10));
-      final output = await stdout;
-      final error = await stderr;
-      if (await process.exitCode != 0) {
+      final results = await Future.wait<Object>([
+        process.exitCode,
+        stdout,
+        stderr,
+      ]).timeout(timeout);
+      cancellation?.check();
+      final output = results[1] as String;
+      final error = results[2] as String;
+      if (results[0] != 0) {
         throw AdbException(
           error.trim().isNotEmpty ? error.trim() : output.trim(),
         );
@@ -42,7 +87,11 @@ class AdbService {
       return output.trim();
     } on TimeoutException {
       process.kill(ProcessSignal.sigkill);
-      throw const AdbException('ADB 操作超时，请检查设备连接后重试。');
+      await process.exitCode;
+      cancellation?.check();
+      throw const AdbException('ADB 操作超时，请检查设备连接并刷新确认结果。');
+    } finally {
+      cancellation?.detach(process);
     }
   }
 
