@@ -116,17 +116,19 @@ class AdbService {
   }
 
   static String normalizeAddress(String input) {
+    final address = input.trim();
     final match = RegExp(
-      r'^(\[[^\]]+\]|[^:]+):(\d{1,5})$',
-    ).firstMatch(input.trim());
-    if (match == null) {
-      throw const AdbException('请输入 IP:端口，例如 192.168.1.10:5555。');
-    }
-    final host = match[1]!;
-    final ip = InternetAddress.tryParse(host.replaceAll(RegExp(r'[\[\]]'), ''));
-    final port = int.parse(match[2]!);
+      r'^(\[[^\]]+\]|[^:]+)(?::(\d{1,5}))?$',
+    ).firstMatch(address);
+    final host = match?[1] ?? address;
+    final ip = InternetAddress.tryParse(
+      host.startsWith('[') && host.endsWith(']')
+          ? host.substring(1, host.length - 1)
+          : host,
+    );
+    final port = int.parse(match?[2] ?? '5555');
     if (ip == null || port < 1 || port > 65535) {
-      throw const AdbException('IP 地址或端口不正确。');
+      throw const AdbException('请输入有效的 IP 地址，端口可省略（默认 5555）。');
     }
     return ip.type == InternetAddressType.IPv6
         ? '[${ip.address}]:$port'

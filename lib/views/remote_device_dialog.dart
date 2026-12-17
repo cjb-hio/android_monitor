@@ -59,7 +59,7 @@ class _RemoteDeviceDialogState extends State<RemoteDeviceDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('输入设备已有的 ADB 地址，确保电脑能够访问该地址。'),
+                const Text('输入设备已有的 ADB 地址，端口可省略（默认 5555）。'),
                 const SizedBox(height: 18),
                 TextField(
                   controller: _address,
@@ -70,8 +70,8 @@ class _RemoteDeviceDialogState extends State<RemoteDeviceDialog> {
                   },
                   onSubmitted: (_) => _connect(),
                   decoration: InputDecoration(
-                    labelText: 'IP 地址和端口',
-                    hintText: '192.168.1.10:5555',
+                    labelText: 'IP 地址或 IP:端口',
+                    hintText: '192.168.1.10',
                     border: const OutlineInputBorder(),
                     errorText: _error,
                     errorMaxLines: 4,
