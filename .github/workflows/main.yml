@@ -21,21 +21,25 @@ jobs:
             os: macos-26
             platform: macos
             output: build/macos/Build/Products/Release
+            bundle: android_monitor.app
 
           - name: macos-x64
             os: macos-26-intel
             platform: macos
             output: build/macos/Build/Products/Release
+            bundle: android_monitor.app
 
           - name: windows-x64
             os: windows-2025
             platform: windows
             output: build/windows/x64/runner/Release
+            bundle: .
 
           - name: linux-x64
             os: ubuntu-24.04
             platform: linux
             output: build/linux/x64/release/bundle
+            bundle: .
 
     steps:
       - name: Checkout
@@ -67,7 +71,7 @@ jobs:
         shell: bash
         run: |
           tar -czf android-monitor-${{ matrix.name }}.tar.gz \
-            -C "${{ matrix.output }}" .
+            -C "${{ matrix.output }}" "${{ matrix.bundle }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
