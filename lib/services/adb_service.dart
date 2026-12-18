@@ -65,15 +65,20 @@ class AdbService {
     raw: true,
   );
 
-  Future<Process> startDevice(String serial, List<String> arguments) =>
-      _start(['-s', serial, ...arguments]);
+  Future<Process> startDevice(
+    String serial,
+    List<String> arguments, {
+    String? workingDirectory,
+  }) =>
+      _start(['-s', serial, ...arguments], workingDirectory: workingDirectory);
 
-  Future<Process> _start(List<String> arguments) => Process.start(
-    tools.adb,
-    arguments,
-    environment: tools.environment,
-    workingDirectory: tools.directory,
-  );
+  Future<Process> _start(List<String> arguments, {String? workingDirectory}) =>
+      Process.start(
+        tools.adb,
+        arguments,
+        environment: tools.environment,
+        workingDirectory: workingDirectory ?? tools.directory,
+      );
 
   Future<String> _run(
     List<String> arguments, {

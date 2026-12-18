@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/device.dart';
 import '../view_models/device_view_model.dart';
 import 'app_management_page.dart';
+import 'custom_command_page.dart';
 import 'file_management_page.dart';
 import 'logcat_page.dart';
 import 'remote_device_dialog.dart';
@@ -139,7 +140,7 @@ class _DevicePageState extends ConsumerState<DevicePage> {
                       ),
                       Expanded(
                         child: DefaultTabController(
-                          length: 4,
+                          length: 5,
                           child: device == null
                               ? const _EmptyWorkspace()
                               : _Workspace(
@@ -539,6 +540,7 @@ class _Workspace extends StatelessWidget {
               Tab(text: '应用管理'),
               Tab(text: '日志'),
               Tab(text: '文件管理'),
+              Tab(text: '自定义命令'),
             ],
           ),
         ),
@@ -558,6 +560,11 @@ class _Workspace extends StatelessWidget {
               ),
               FileManagementPage(
                 key: ValueKey('files-${device.serial}'),
+                device: device,
+                available: available,
+              ),
+              CustomCommandPage(
+                key: ValueKey('commands-${device.serial}'),
                 device: device,
                 available: available,
               ),

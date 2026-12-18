@@ -65,6 +65,7 @@ class DeviceViewModel extends Notifier<DeviceViewState> {
       for (final device in [
         ..._services.logs.retainedDevices,
         ..._services.fileTasks.retainedDevices,
+        ..._services.commandTasks.retainedDevices,
       ])
         if (snapshot.find(device.serial) == null) device.serial: device,
     }.values;
