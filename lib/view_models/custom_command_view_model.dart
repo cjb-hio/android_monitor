@@ -169,24 +169,15 @@ class CustomCommandViewModel extends Notifier<CustomCommandState> {
   void selectTemplate(CommandTemplate template) => state = state.copyWith(
     draft: CommandDraft.fromTemplate(template, state.draft.revision + 1),
   );
-  void duplicateTemplate(CommandTemplate template) => state = state.copyWith(
-    draft: CommandDraft.fromTemplate(
-      template,
-      state.draft.revision + 1,
-      duplicate: true,
-    ),
-  );
-
   void setTimeout(String value) =>
       state = state.copyWith(draft: state.draft.copyWith(timeoutText: value));
 
   void setCommand(String command) =>
       state = state.copyWith(draft: state.draft.copyWith(command: command));
 
-  Future<void> save({required String name, required String description}) async {
-    if (state.saving) return;
-    final draft = state.draft.copyWith(name: name, description: description);
-    state = state.copyWith(draft: draft);
+  Future<void> saveDraft(CommandDraft draft) async {
+    if (state.saving) throw StateError('正在保存模板，请稍候。');
+    final previousDraft = state.draft;
     final timeout = int.tryParse(draft.timeoutText);
     if (timeout == null) throw const FormatException('请输入有效的超时时长。');
     final repository = ref.read(appServicesProvider).commandTemplates;
@@ -199,9 +190,10 @@ class CustomCommandViewModel extends Notifier<CustomCommandState> {
         command: draft.command,
         timeoutSeconds: timeout,
       );
-      if (ref.mounted && identical(state.draft, draft)) {
+      if (ref.mounted && identical(state.draft, previousDraft)) {
         state = state.copyWith(
-          draft: CommandDraft.fromTemplate(saved, draft.revision + 1),
+          draft: CommandDraft.fromTemplate(saved, previousDraft.revision + 1),
+          query: draft.templateId == null ? '' : null,
         );
       }
     } finally {

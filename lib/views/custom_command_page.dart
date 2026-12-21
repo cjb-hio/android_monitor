@@ -66,70 +66,177 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage>
     });
   }
 
-  Future<void> _save() async {
-    final draft = ref.read(customCommandProvider(widget.device?.serial)).draft;
-    var name = draft.name;
-    var description = draft.description;
-    final metadata = await showDialog<({String name, String description})>(
+  Future<void> _newTemplate() =>
+      _showTemplateDialog(CommandDraft(revision: 0), create: true);
+
+  Future<void> _duplicateTemplate(CommandTemplate template) =>
+      _showTemplateDialog(
+        CommandDraft.fromTemplate(template, 0, duplicate: true),
+        create: true,
+      );
+
+  Future<void> _save() => _showTemplateDialog(
+    ref.read(customCommandProvider(widget.device?.serial)).draft,
+    create: false,
+  );
+
+  Future<void> _showTemplateDialog(
+    CommandDraft initialDraft, {
+    required bool create,
+  }) async {
+    var draft = initialDraft;
+    var saving = false;
+    String? error;
+    final saved = await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text(draft.templateId == null ? '保存命令模板' : '保存模板修改'),
-          content: SizedBox(
-            width: 400,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  initialValue: name,
-                  autofocus: true,
-                  onChanged: (value) => setDialogState(() => name = value),
-                  decoration: const InputDecoration(
-                    labelText: '模板名称',
-                    border: OutlineInputBorder(),
-                  ),
+        builder: (context, setDialogState) {
+          void update(CommandDraft value) => setDialogState(() {
+            draft = value;
+            error = null;
+          });
+
+          Future<void> submit() async {
+            setDialogState(() {
+              saving = true;
+              error = null;
+            });
+            try {
+              if (!mounted) throw StateError('命令工作区已关闭。');
+              await _viewModel.saveDraft(draft);
+              if (context.mounted) Navigator.pop(context, true);
+            } catch (failure) {
+              if (context.mounted) {
+                setDialogState(() {
+                  saving = false;
+                  error = failure is FormatException
+                      ? failure.message
+                      : '$failure';
+                });
+              }
+            }
+          }
+
+          return PopScope(
+            canPop: !saving,
+            child: AlertDialog(
+              title: Text(
+                create
+                    ? '新建命令模板'
+                    : initialDraft.templateId == null
+                    ? '保存命令模板'
+                    : '保存模板修改',
+              ),
+              scrollable: true,
+              content: SizedBox(
+                width: create ? 520 : 400,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            initialValue: draft.name,
+                            autofocus: true,
+                            enabled: !saving,
+                            onChanged: (value) =>
+                                update(draft.copyWith(name: value)),
+                            decoration: const InputDecoration(
+                              labelText: '模板名称',
+                              border: OutlineInputBorder(),
+                            ),
+                          ),
+                        ),
+                        if (create) ...[
+                          const SizedBox(width: 12),
+                          SizedBox(
+                            width: 112,
+                            child: TextFormField(
+                              initialValue: draft.timeoutText,
+                              enabled: !saving,
+                              onChanged: (value) =>
+                                  update(draft.copyWith(timeoutText: value)),
+                              keyboardType: TextInputType.number,
+                              inputFormatters: [
+                                FilteringTextInputFormatter.digitsOnly,
+                              ],
+                              decoration: const InputDecoration(
+                                labelText: '超时（秒）',
+                                border: OutlineInputBorder(),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    if (create) ...[
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        initialValue: draft.command,
+                        enabled: !saving,
+                        onChanged: (value) =>
+                            update(draft.copyWith(command: value)),
+                        minLines: 4,
+                        maxLines: 6,
+                        style: const TextStyle(fontFamily: 'monospace'),
+                        decoration: const InputDecoration(
+                          labelText: 'ADB 命令',
+                          hintText: 'adb devices -l',
+                          alignLabelWithHint: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      initialValue: draft.description,
+                      enabled: !saving,
+                      onChanged: (value) =>
+                          update(draft.copyWith(description: value)),
+                      minLines: 2,
+                      maxLines: 4,
+                      decoration: const InputDecoration(
+                        labelText: '说明（可选）',
+                        alignLabelWithHint: true,
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    if (error != null) ...[
+                      const SizedBox(height: 12),
+                      Text(
+                        error!,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(height: 12),
-                TextFormField(
-                  initialValue: description,
-                  onChanged: (value) => description = value,
-                  minLines: 2,
-                  maxLines: 4,
-                  decoration: const InputDecoration(
-                    labelText: '说明（可选）',
-                    alignLabelWithHint: true,
-                    border: OutlineInputBorder(),
-                  ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: saving ? null : () => Navigator.pop(context),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  onPressed:
+                      saving ||
+                          draft.name.trim().isEmpty ||
+                          draft.command.trim().isEmpty
+                      ? null
+                      : submit,
+                  child: Text(saving ? '保存中…' : '保存'),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: name.trim().isEmpty
-                  ? null
-                  : () => Navigator.pop(context, (
-                      name: name,
-                      description: description,
-                    )),
-              child: const Text('保存'),
-            ),
-          ],
-        ),
+          );
+        },
       ),
     );
-    if (metadata == null || !mounted) return;
-    await _run(() async {
-      await _viewModel.save(
-        name: metadata.name,
-        description: metadata.description,
-      );
-      _notice('命令模板已保存。');
-    });
+    if (saved == true) _notice('命令模板已保存。');
   }
 
   Future<void> _delete(CommandTemplate template) async {
@@ -229,10 +336,10 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage>
       collapsed: _templatesCollapsed,
       onToggle: () =>
           setState(() => _templatesCollapsed = !_templatesCollapsed),
-      onNew: viewModel.newDraft,
+      onNew: _newTemplate,
       onSearch: viewModel.search,
       onSelect: viewModel.selectTemplate,
-      onDuplicate: viewModel.duplicateTemplate,
+      onDuplicate: _duplicateTemplate,
       onDelete: _delete,
       onReload: viewModel.reloadTemplates,
     );
@@ -370,7 +477,7 @@ class _TemplatePanel extends StatelessWidget {
               icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
             ),
             IconButton(
-              tooltip: '新建命令',
+              tooltip: '新建命令模板',
               onPressed: state.saving ? null : onNew,
               icon: const Icon(Icons.add_rounded),
             ),
@@ -396,7 +503,7 @@ class _TemplatePanel extends StatelessWidget {
                   ),
                 ),
                 IconButton(
-                  tooltip: '新建命令',
+                  tooltip: '新建命令模板',
                   onPressed: state.saving ? null : onNew,
                   icon: const Icon(Icons.add_rounded),
                 ),
@@ -411,6 +518,7 @@ class _TemplatePanel extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
             child: TextFormField(
+              key: ValueKey('template-search-${state.draft.revision}'),
               initialValue: state.query,
               onChanged: onSearch,
               decoration: const InputDecoration(
@@ -570,7 +678,12 @@ class _CommandEditor extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: '新建临时命令',
+                      onPressed: state.saving ? null : viewModel.newDraft,
+                      icon: const Icon(Icons.note_add_outlined, size: 19),
+                    ),
+                    const SizedBox(width: 4),
                     SizedBox(
                       width: 90,
                       child: TextFormField(
