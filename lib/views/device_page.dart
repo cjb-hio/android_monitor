@@ -24,6 +24,7 @@ class DevicePage extends ConsumerStatefulWidget {
 
 class _DevicePageState extends ConsumerState<DevicePage> {
   late final StreamSubscription<String> _notices;
+  bool _devicesCollapsed = false;
 
   @override
   void initState() {
@@ -106,6 +107,19 @@ class _DevicePageState extends ConsumerState<DevicePage> {
                     ),
                   ),
                   const Spacer(),
+                  TextButton.icon(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => Scaffold(
+                          appBar: AppBar(title: const Text('ADB 命令')),
+                          body: const CustomCommandPage(),
+                        ),
+                      ),
+                    ),
+                    icon: const Icon(Icons.terminal_rounded, size: 20),
+                    label: const Text('ADB 命令'),
+                  ),
+                  const SizedBox(width: 12),
                   if (state.snapshot.available) ...[
                     const Icon(Icons.circle, size: 8, color: _green),
                     const SizedBox(width: 8),
@@ -123,9 +137,17 @@ class _DevicePageState extends ConsumerState<DevicePage> {
                   return Row(
                     children: [
                       SizedBox(
-                        width: constraints.maxWidth < 760 ? 245 : 290,
+                        width: _devicesCollapsed
+                            ? 48
+                            : constraints.maxWidth < 760
+                            ? 245
+                            : 290,
                         child: _DeviceSidebar(
                           state: state,
+                          collapsed: _devicesCollapsed,
+                          onToggle: () => setState(
+                            () => _devicesCollapsed = !_devicesCollapsed,
+                          ),
                           onSelect: viewModel.select,
                           onRefresh: viewModel.refresh,
                           onAddRemote: _addRemote,
@@ -166,6 +188,8 @@ class _DevicePageState extends ConsumerState<DevicePage> {
 class _DeviceSidebar extends StatelessWidget {
   const _DeviceSidebar({
     required this.state,
+    required this.collapsed,
+    required this.onToggle,
     required this.onSelect,
     required this.onRefresh,
     required this.onAddRemote,
@@ -173,6 +197,8 @@ class _DeviceSidebar extends StatelessWidget {
     required this.canDisconnect,
   });
   final DeviceViewState state;
+  final bool collapsed;
+  final VoidCallback onToggle;
   final ValueChanged<String> onSelect;
   final VoidCallback onRefresh;
   final VoidCallback onAddRemote;
@@ -182,6 +208,31 @@ class _DeviceSidebar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final snapshot = state.snapshot;
+    if (collapsed) {
+      return ColoredBox(
+        color: Colors.white,
+        child: Column(
+          children: [
+            const SizedBox(height: 10),
+            IconButton(
+              tooltip: '展开设备列表（${snapshot.devices.length}）',
+              onPressed: onToggle,
+              icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
+            ),
+            IconButton(
+              tooltip: '刷新设备',
+              onPressed: snapshot.loading ? null : onRefresh,
+              icon: const Icon(Icons.refresh_rounded, size: 20),
+            ),
+            IconButton(
+              tooltip: '添加远程设备',
+              onPressed: onAddRemote,
+              icon: const Icon(Icons.add, size: 20),
+            ),
+          ],
+        ),
+      );
+    }
     return ColoredBox(
       color: Colors.white,
       child: Column(
@@ -212,6 +263,11 @@ class _DeviceSidebar extends StatelessWidget {
                   onPressed: snapshot.loading ? null : onRefresh,
                   tooltip: '刷新设备',
                   icon: const Icon(Icons.refresh_rounded, size: 20),
+                ),
+                IconButton(
+                  tooltip: '折叠设备列表',
+                  onPressed: onToggle,
+                  icon: const Icon(Icons.keyboard_double_arrow_left_rounded),
                 ),
               ],
             ),
@@ -566,7 +622,6 @@ class _Workspace extends StatelessWidget {
               CustomCommandPage(
                 key: ValueKey('commands-${device.serial}'),
                 device: device,
-                available: available,
               ),
             ],
           ),

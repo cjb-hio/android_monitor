@@ -9,7 +9,7 @@ import '../services/command_template_repository.dart';
 import 'device_view_model.dart';
 
 typedef CommandValidation = ({
-  List<String>? arguments,
+  ParsedAdbCommand? command,
   int? timeout,
   String? error,
 });
@@ -22,10 +22,7 @@ class CommandDraft {
     this.description = '',
     this.command = '',
     this.timeoutText = '30',
-    Iterable<CommandParameter> parameters = const [],
-    Map<String, String> values = const {},
-  }) : parameters = List.unmodifiable(parameters),
-       values = Map.unmodifiable(values);
+  });
 
   final int revision;
   final String? templateId;
@@ -33,8 +30,6 @@ class CommandDraft {
   final String description;
   final String command;
   final String timeoutText;
-  final List<CommandParameter> parameters;
-  final Map<String, String> values;
 
   factory CommandDraft.fromTemplate(
     CommandTemplate template,
@@ -47,11 +42,7 @@ class CommandDraft {
     description: template.description,
     command: template.command,
     timeoutText: '${template.timeoutSeconds}',
-    parameters: template.parameters,
   );
-
-  String valueOf(CommandParameter parameter) =>
-      values[parameter.name] ?? parameter.defaultValue;
 
   late final CommandValidation validation = _validate();
 
@@ -60,14 +51,13 @@ class CommandDraft {
     if (timeout == null ||
         timeout < 1 ||
         timeout > CommandTemplateRepository.maxTimeoutSeconds) {
-      return (arguments: null, timeout: null, error: '超时时长须为 1–86400 秒。');
+      return (command: null, timeout: null, error: '超时时长须为 1–86400 秒。');
     }
     try {
       final parsed = CommandParser.parse(command);
-      final arguments = parsed.resolve(parameters, values);
-      return (arguments: arguments, timeout: timeout, error: null);
+      return (command: parsed, timeout: timeout, error: null);
     } on FormatException catch (error) {
-      return (arguments: null, timeout: timeout, error: error.message);
+      return (command: null, timeout: timeout, error: error.message);
     }
   }
 
@@ -77,8 +67,6 @@ class CommandDraft {
     String? description,
     String? command,
     String? timeoutText,
-    List<CommandParameter>? parameters,
-    Map<String, String>? values,
   }) => CommandDraft(
     revision: revision,
     templateId: templateId ?? this.templateId,
@@ -86,8 +74,6 @@ class CommandDraft {
     description: description ?? this.description,
     command: command ?? this.command,
     timeoutText: timeoutText ?? this.timeoutText,
-    parameters: parameters ?? this.parameters,
-    values: values ?? this.values,
   );
 }
 
@@ -136,13 +122,13 @@ class CustomCommandState {
 }
 
 final customCommandProvider = NotifierProvider.autoDispose
-    .family<CustomCommandViewModel, CustomCommandState, String>(
+    .family<CustomCommandViewModel, CustomCommandState, String?>(
       CustomCommandViewModel.new,
     );
 
 class CustomCommandViewModel extends Notifier<CustomCommandState> {
   CustomCommandViewModel(this.serial);
-  final String serial;
+  final String? serial;
 
   @override
   CustomCommandState build() {
@@ -191,51 +177,16 @@ class CustomCommandViewModel extends Notifier<CustomCommandState> {
     ),
   );
 
-  void setName(String value) =>
-      state = state.copyWith(draft: state.draft.copyWith(name: value));
-  void setDescription(String value) =>
-      state = state.copyWith(draft: state.draft.copyWith(description: value));
   void setTimeout(String value) =>
       state = state.copyWith(draft: state.draft.copyWith(timeoutText: value));
 
-  void setCommand(String command) {
-    final draft = state.draft;
-    final previous = {
-      for (final parameter in draft.parameters) parameter.name: parameter,
-    };
-    final names = CommandParser.parameterNames(command);
-    final parameters = [
-      for (final name in names)
-        previous[name] ?? CommandParameter(name: name, label: name),
-    ];
-    final values = {
-      for (final name in names)
-        if (draft.values.containsKey(name)) name: draft.values[name]!,
-    };
-    state = state.copyWith(
-      draft: draft.copyWith(
-        command: command,
-        parameters: parameters,
-        values: values,
-      ),
-    );
-  }
+  void setCommand(String command) =>
+      state = state.copyWith(draft: state.draft.copyWith(command: command));
 
-  void setParameterValue(String name, String value) => state = state.copyWith(
-    draft: state.draft.copyWith(values: {...state.draft.values, name: value}),
-  );
-  void configureParameter(CommandParameter updated) => state = state.copyWith(
-    draft: state.draft.copyWith(
-      parameters: [
-        for (final parameter in state.draft.parameters)
-          parameter.name == updated.name ? updated : parameter,
-      ],
-    ),
-  );
-
-  Future<void> save() async {
+  Future<void> save({required String name, required String description}) async {
     if (state.saving) return;
-    final draft = state.draft;
+    final draft = state.draft.copyWith(name: name, description: description);
+    state = state.copyWith(draft: draft);
     final timeout = int.tryParse(draft.timeoutText);
     if (timeout == null) throw const FormatException('请输入有效的超时时长。');
     final repository = ref.read(appServicesProvider).commandTemplates;
@@ -246,15 +197,11 @@ class CustomCommandViewModel extends Notifier<CustomCommandState> {
         name: draft.name,
         description: draft.description,
         command: draft.command,
-        parameters: draft.parameters,
         timeoutSeconds: timeout,
       );
       if (ref.mounted && identical(state.draft, draft)) {
         state = state.copyWith(
-          draft: CommandDraft.fromTemplate(
-            saved,
-            draft.revision + 1,
-          ).copyWith(values: draft.values),
+          draft: CommandDraft.fromTemplate(saved, draft.revision + 1),
         );
       }
     } finally {
@@ -276,8 +223,6 @@ class CustomCommandViewModel extends Notifier<CustomCommandState> {
       serial: serial,
       name: draft.name,
       command: draft.command,
-      parameters: draft.parameters,
-      values: draft.values,
       timeoutSeconds: validation.timeout!,
     );
     state = state.copyWith(
@@ -287,6 +232,8 @@ class CustomCommandViewModel extends Notifier<CustomCommandState> {
   }
 
   void selectTask(int id) => state = state.copyWith(selectedTaskId: id);
+  Future<void> sendInput(int id, String? text) =>
+      ref.read(appServicesProvider).commandTasks.sendInput(serial, id, text);
   void cancel(int id) =>
       ref.read(appServicesProvider).commandTasks.cancel(serial, id);
 

@@ -13,16 +13,16 @@ class CommandTaskManager {
 
   final AdbService adb;
   final DeviceSnapshot Function() _devices;
-  final _queues = <String, _CommandQueue>{};
-  final _updates = StreamController<String>.broadcast();
+  final _queues = <String?, _CommandQueue>{};
+  final _updates = StreamController<String?>.broadcast();
   var _nextId = 0;
   bool _closing = false;
 
-  Stream<String> get updates => _updates.stream;
+  Stream<String?> get updates => _updates.stream;
   Iterable<AndroidDevice> get retainedDevices =>
-      _queues.values.map((queue) => queue.device);
+      _queues.values.map((queue) => queue.device).nonNulls;
 
-  CommandTaskSnapshot snapshot(String serial) {
+  CommandTaskSnapshot snapshot(String? serial) {
     final queue = _queues[serial];
     if (queue == null) return const CommandTaskSnapshot();
     return CommandTaskSnapshot(
@@ -33,19 +33,17 @@ class CommandTaskManager {
   }
 
   CommandTask enqueue({
-    required String serial,
+    required String? serial,
     required String name,
     required String command,
-    required List<CommandParameter> parameters,
-    required Map<String, String> values,
     required int timeoutSeconds,
   }) {
     if (_closing) throw const AdbException('应用正在退出。');
-    final device = _connectedDevice(serial);
     if (timeoutSeconds < 1 || timeoutSeconds > 86400) {
       throw const FormatException('超时时长须为 1–86400 秒。');
     }
-    final arguments = CommandParser.parse(command).resolve(parameters, values);
+    final parsed = CommandParser.parse(command);
+    final arguments = parsed.arguments;
     final home =
         Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
     final workingDirectory = home != null && Directory(home).existsSync()
@@ -54,31 +52,27 @@ class CommandTaskManager {
     final task = CommandTask(
       id: ++_nextId,
       serial: serial,
+      defaultSerial: parsed.defaultSerialFor(serial),
+      target: parsed.targetFor(serial),
       name: name.trim().isEmpty ? '临时命令' : name.trim(),
       arguments: arguments,
-      command: CommandParser.preview(serial, arguments),
+      command: CommandParser.preview(arguments),
       workingDirectory: workingDirectory,
       timeout: Duration(seconds: timeoutSeconds),
     );
-    final queue = _queues.putIfAbsent(serial, () => _CommandQueue(device));
+    final queue = _queues.putIfAbsent(
+      serial,
+      () => _CommandQueue(_devices().find(serial)),
+    );
     queue.pending.add(_CommandWork(task));
     _publish(serial);
     _start(serial, queue);
     return task;
   }
 
-  AndroidDevice _connectedDevice(String serial) {
-    final snapshot = _devices();
-    final device = snapshot.find(serial);
-    if (!snapshot.available || device?.status != ConnectionStatus.connected) {
-      throw const AdbException('设备当前不可用，请检查连接。');
-    }
-    return device!;
-  }
+  void _publish(String? serial) => _updates.add(serial);
 
-  void _publish(String serial) => _updates.add(serial);
-
-  void _start(String serial, _CommandQueue queue) {
+  void _start(String? serial, _CommandQueue queue) {
     if (_closing || queue.processing != null || queue.pending.isEmpty) return;
     queue.processing = _drain(serial, queue).whenComplete(() {
       queue.processing = null;
@@ -86,7 +80,7 @@ class CommandTaskManager {
     });
   }
 
-  Future<void> _drain(String serial, _CommandQueue queue) async {
+  Future<void> _drain(String? serial, _CommandQueue queue) async {
     while (!_closing && queue.pending.isNotEmpty) {
       final work = queue.pending.removeFirst();
       queue.active = work;
@@ -94,7 +88,6 @@ class CommandTaskManager {
       work.clock.start();
       _publish(serial);
       try {
-        _connectedDevice(serial);
         await _run(work);
         if (work.stopStatus != null) {
           work.status = work.stopStatus!;
@@ -120,11 +113,7 @@ class CommandTaskManager {
     final task = work.task;
     final timeout = Timer(
       task.timeout,
-      () => _stop(
-        work,
-        CommandTaskStatus.timedOut,
-        '命令执行超时，设备操作可能已部分执行，请刷新确认结果。',
-      ),
+      () => _stop(work, CommandTaskStatus.timedOut, '命令执行超时，操作可能已部分执行。'),
     );
     var dirty = false;
     var lastSecond = -1;
@@ -138,20 +127,20 @@ class CommandTaskManager {
     });
     try {
       work.cancellation.check();
-      final process = await adb.startDevice(
-        task.serial,
+      final process = await adb.startCommand(
         task.arguments,
+        defaultSerial: task.defaultSerial,
         workingDirectory: task.workingDirectory,
       );
       work.cancellation.attach(process);
-      // The page runs non-interactive commands. Close input without swallowing
-      // failures in stdout, stderr or the process exit code.
+      work.input = process.stdin;
       unawaited(
-        process.stdin.close().then<void>(
+        process.stdin.done.then<void>(
           (_) {},
           onError: (Object _, StackTrace _) {},
         ),
       );
+      _publish(task.serial);
       Future<void> read(Stream<List<int>> stream, CommandOutputSource source) =>
           stream.transform(const Utf8Decoder(allowMalformed: true)).forEach((
             text,
@@ -166,6 +155,16 @@ class CommandTaskManager {
           read(process.stderr, CommandOutputSource.stderr),
         ]);
       } finally {
+        final input = work.input;
+        work.input = null;
+        if (input != null) {
+          unawaited(
+            input.close().then<void>(
+              (_) {},
+              onError: (Object _, StackTrace _) {},
+            ),
+          );
+        }
         work.cancellation.detach(process);
       }
     } finally {
@@ -183,16 +182,31 @@ class CommandTaskManager {
     _publish(work.task.serial);
   }
 
-  void cancel(String serial, int id) {
+  Future<void> sendInput(String? serial, int id, String? text) async {
+    final active = _queues[serial]?.active;
+    final input = active?.input;
+    if (active == null ||
+        active.task.id != id ||
+        active.status != CommandTaskStatus.running ||
+        input == null) {
+      throw const AdbException('命令当前无法接收输入。');
+    }
+    if (text == null) {
+      active.input = null;
+      _publish(serial);
+      await input.close();
+    } else {
+      input.writeln(text);
+      await input.flush();
+    }
+  }
+
+  void cancel(String? serial, int id) {
     final queue = _queues[serial];
     if (queue == null) return;
     final active = queue.active;
     if (active?.task.id == id) {
-      _stop(
-        active!,
-        CommandTaskStatus.cancelled,
-        '用户已取消命令。设备操作可能已部分执行，请刷新确认结果。',
-      );
+      _stop(active!, CommandTaskStatus.cancelled, '用户已取消命令，操作可能已部分执行。');
       return;
     }
     final waiting = queue.pending
@@ -211,23 +225,8 @@ class CommandTaskManager {
     if (queue.results.length > 10) queue.results.removeLast();
   }
 
-  void handleDevices(DeviceSnapshot snapshot) {
-    if (!snapshot.available || _closing) return;
-    for (final entry in _queues.entries) {
-      if (snapshot.find(entry.key)?.status == ConnectionStatus.connected) {
-        continue;
-      }
-      _stopQueue(
-        entry.key,
-        entry.value,
-        CommandTaskStatus.disconnected,
-        '设备已断开，命令可能已部分执行。',
-      );
-    }
-  }
-
   void _stopQueue(
-    String serial,
+    String? serial,
     _CommandQueue queue,
     CommandTaskStatus status,
     String message,
@@ -263,7 +262,7 @@ class CommandTaskManager {
 
 class _CommandQueue {
   _CommandQueue(this.device);
-  final AndroidDevice device;
+  final AndroidDevice? device;
   final pending = Queue<_CommandWork>();
   final results = <CommandTaskResult>[];
   _CommandWork? active;
@@ -276,6 +275,7 @@ class _CommandWork {
   final cancellation = AdbCancellation();
   final clock = Stopwatch();
   final output = _OutputBuffer();
+  IOSink? input;
   CommandTaskStatus status = CommandTaskStatus.queued;
   CommandTaskStatus? stopStatus;
   int? exitCode;
@@ -287,6 +287,7 @@ class _CommandWork {
     elapsed: clock.elapsed,
     output: output.snapshot,
     truncated: output.truncated,
+    acceptsInput: status == CommandTaskStatus.running && input != null,
     exitCode: exitCode,
     message: message,
   );

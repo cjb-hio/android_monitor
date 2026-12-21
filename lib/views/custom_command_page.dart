@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -11,26 +12,27 @@ import '../services/command_parser.dart';
 import '../view_models/custom_command_view_model.dart';
 
 class CustomCommandPage extends ConsumerStatefulWidget {
-  const CustomCommandPage({
-    super.key,
-    required this.device,
-    required this.available,
-  });
+  const CustomCommandPage({super.key, this.device});
 
-  final AndroidDevice device;
-  final bool available;
+  final AndroidDevice? device;
 
   @override
   ConsumerState<CustomCommandPage> createState() => _CustomCommandPageState();
 }
 
-class _CustomCommandPageState extends ConsumerState<CustomCommandPage> {
+class _CustomCommandPageState extends ConsumerState<CustomCommandPage>
+    with AutomaticKeepAliveClientMixin {
   final _outputScroll = ScrollController();
   bool _followOutput = true;
   bool _followScheduled = false;
+  bool _templatesCollapsed = false;
+  double _editorRatio = 0.62;
+
+  @override
+  bool get wantKeepAlive => true;
 
   CustomCommandViewModel get _viewModel =>
-      ref.read(customCommandProvider(widget.device.serial).notifier);
+      ref.read(customCommandProvider(widget.device?.serial).notifier);
 
   @override
   void dispose() {
@@ -64,10 +66,71 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage> {
     });
   }
 
-  Future<void> _save() => _run(() async {
-    await _viewModel.save();
-    _notice('命令模板已保存。');
-  });
+  Future<void> _save() async {
+    final draft = ref.read(customCommandProvider(widget.device?.serial)).draft;
+    var name = draft.name;
+    var description = draft.description;
+    final metadata = await showDialog<({String name, String description})>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: Text(draft.templateId == null ? '保存命令模板' : '保存模板修改'),
+          content: SizedBox(
+            width: 400,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  initialValue: name,
+                  autofocus: true,
+                  onChanged: (value) => setDialogState(() => name = value),
+                  decoration: const InputDecoration(
+                    labelText: '模板名称',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  initialValue: description,
+                  onChanged: (value) => description = value,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    labelText: '说明（可选）',
+                    alignLabelWithHint: true,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: name.trim().isEmpty
+                  ? null
+                  : () => Navigator.pop(context, (
+                      name: name,
+                      description: description,
+                    )),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (metadata == null || !mounted) return;
+    await _run(() async {
+      await _viewModel.save(
+        name: metadata.name,
+        description: metadata.description,
+      );
+      _notice('命令模板已保存。');
+    });
+  }
 
   Future<void> _delete(CommandTemplate template) async {
     final confirmed = await showDialog<bool>(
@@ -95,81 +158,48 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage> {
     }
   }
 
-  Future<void> _configureParameter(CommandParameter parameter) async {
-    var label = parameter.label;
-    var defaultValue = parameter.defaultValue;
-    var required = parameter.isRequired;
-    final updated = await showDialog<CommandParameter>(
-      context: context,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('参数配置 · ${parameter.name}'),
-          content: SizedBox(
-            width: 380,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextFormField(
-                  initialValue: label,
-                  onChanged: (value) => setDialogState(() => label = value),
-                  decoration: const InputDecoration(
-                    labelText: '显示名称',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                TextFormField(
-                  initialValue: defaultValue,
-                  onChanged: (value) => defaultValue = value,
-                  decoration: const InputDecoration(
-                    labelText: '默认值',
-                    border: OutlineInputBorder(),
-                  ),
-                ),
-                const SizedBox(height: 6),
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  value: required,
-                  onChanged: (value) =>
-                      setDialogState(() => required = value ?? true),
-                  title: const Text('必填参数'),
-                ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: label.trim().isEmpty
-                  ? null
-                  : () => Navigator.pop(
-                      context,
-                      CommandParameter(
-                        name: parameter.name,
-                        label: label.trim(),
-                        defaultValue: defaultValue,
-                        isRequired: required,
-                      ),
-                    ),
-              child: const Text('确定'),
-            ),
-          ],
-        ),
-      ),
-    );
-    if (updated != null && mounted) _viewModel.configureParameter(updated);
-  }
-
   Future<void> _copy(CommandTaskResult result) => _run(() async {
     await Clipboard.setData(ClipboardData(text: result.outputText));
     _notice('已复制命令输出。');
   });
 
+  Future<void> _sendInput(CommandTaskResult result) async {
+    var input = '';
+    final text = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('发送命令输入'),
+        content: SizedBox(
+          width: 400,
+          child: TextField(
+            autofocus: true,
+            onChanged: (value) => input = value,
+            onSubmitted: (value) => Navigator.pop(context, value),
+            decoration: const InputDecoration(
+              labelText: '输入内容',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, input),
+            child: const Text('发送'),
+          ),
+        ],
+      ),
+    );
+    if (text != null && mounted) {
+      await _run(() => _viewModel.sendInput(result.task.id, text));
+    }
+  }
+
   Future<void> _export(CommandTaskResult result) => _run(() async {
-    final serial = result.task.serial.replaceAll(
+    final serial = (result.task.serial ?? 'global').replaceAll(
       RegExp(r'[^a-zA-Z0-9._-]'),
       '_',
     );
@@ -186,17 +216,19 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage> {
 
   @override
   Widget build(BuildContext context) {
-    final provider = customCommandProvider(widget.device.serial);
+    super.build(context);
+    final provider = customCommandProvider(widget.device?.serial);
     final state = ref.watch(provider);
     final viewModel = ref.read(provider.notifier);
     ref.listen(
       provider.select((value) => value.selectedTask),
       (_, _) => _follow(),
     );
-    final connected =
-        widget.available && widget.device.status == ConnectionStatus.connected;
     final templatePanel = _TemplatePanel(
       state: state,
+      collapsed: _templatesCollapsed,
+      onToggle: () =>
+          setState(() => _templatesCollapsed = !_templatesCollapsed),
       onNew: viewModel.newDraft,
       onSearch: viewModel.search,
       onSelect: viewModel.selectTemplate,
@@ -204,58 +236,96 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage> {
       onDelete: _delete,
       onReload: viewModel.reloadTemplates,
     );
-    final workspace = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(
-          flex: 5,
-          child: _CommandEditor(
-            state: state,
-            device: widget.device,
-            connected: connected,
-            viewModel: viewModel,
-            onSave: _save,
-            onExecute: () => _run(viewModel.execute),
-            onConfigure: _configureParameter,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Expanded(
-          flex: 5,
-          child: _CommandOutputPanel(
-            state: state,
-            scroll: _outputScroll,
-            followOutput: _followOutput,
-            onFollow: () {
-              setState(() => _followOutput = !_followOutput);
-              _follow();
-            },
-            onSelect: viewModel.selectTask,
-            onCancel: viewModel.cancel,
-            onCopy: _copy,
-            onExport: _export,
-          ),
-        ),
-      ],
+    final workspace = LayoutBuilder(
+      builder: (context, constraints) {
+        const dividerHeight = 12.0;
+        final height = math.max(0.0, constraints.maxHeight - dividerHeight);
+        final minEditorHeight = math.min(180.0, height * 0.52);
+        final maxEditorHeight = height - math.min(130.0, height * 0.28);
+        final editorHeight = (height * _editorRatio).clamp(
+          minEditorHeight,
+          maxEditorHeight,
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SizedBox(
+              height: editorHeight,
+              child: _CommandEditor(
+                state: state,
+                device: widget.device,
+                viewModel: viewModel,
+                onSave: _save,
+                onExecute: () => _run(viewModel.execute),
+              ),
+            ),
+            MouseRegion(
+              cursor: SystemMouseCursors.resizeUpDown,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragStart: (_) {
+                  if (height > 0) _editorRatio = editorHeight / height;
+                },
+                onVerticalDragUpdate: (details) {
+                  if (height <= 0) return;
+                  setState(() {
+                    _editorRatio =
+                        ((_editorRatio * height + details.delta.dy).clamp(
+                          minEditorHeight,
+                          maxEditorHeight,
+                        )) /
+                        height;
+                  });
+                },
+                child: SizedBox(
+                  height: dividerHeight,
+                  child: Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.outlineVariant,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: _CommandOutputPanel(
+                state: state,
+                scroll: _outputScroll,
+                followOutput: _followOutput,
+                onFollow: () {
+                  setState(() => _followOutput = !_followOutput);
+                  _follow();
+                },
+                onSelect: viewModel.selectTask,
+                onCancel: viewModel.cancel,
+                onInput: _sendInput,
+                onCloseInput: (id) => _run(() => viewModel.sendInput(id, null)),
+                onCopy: _copy,
+                onExport: _export,
+              ),
+            ),
+          ],
+        );
+      },
     );
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          if (constraints.maxWidth < 660) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SizedBox(height: 170, child: templatePanel),
-                const SizedBox(height: 10),
-                Expanded(child: workspace),
-              ],
-            );
-          }
           return Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              SizedBox(width: 210, child: templatePanel),
+              SizedBox(
+                width: _templatesCollapsed
+                    ? 48
+                    : (constraints.maxWidth * 0.36).clamp(150.0, 210.0),
+                child: templatePanel,
+              ),
               const SizedBox(width: 12),
               Expanded(child: workspace),
             ],
@@ -271,6 +341,8 @@ enum _TemplateAction { edit, duplicate, delete }
 class _TemplatePanel extends StatelessWidget {
   const _TemplatePanel({
     required this.state,
+    required this.collapsed,
+    required this.onToggle,
     required this.onNew,
     required this.onSearch,
     required this.onSelect,
@@ -279,6 +351,8 @@ class _TemplatePanel extends StatelessWidget {
     required this.onReload,
   });
   final CustomCommandState state;
+  final bool collapsed;
+  final VoidCallback onToggle;
   final VoidCallback onNew;
   final ValueChanged<String> onSearch;
   final ValueChanged<CommandTemplate> onSelect, onDuplicate, onDelete;
@@ -286,6 +360,24 @@ class _TemplatePanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (collapsed) {
+      return _Panel(
+        child: Column(
+          children: [
+            IconButton(
+              tooltip: '展开命令模板',
+              onPressed: onToggle,
+              icon: const Icon(Icons.keyboard_double_arrow_right_rounded),
+            ),
+            IconButton(
+              tooltip: '新建命令',
+              onPressed: state.saving ? null : onNew,
+              icon: const Icon(Icons.add_rounded),
+            ),
+          ],
+        ),
+      );
+    }
     final templates = state.visibleTemplates.toList();
     return _Panel(
       child: Column(
@@ -298,6 +390,8 @@ class _TemplatePanel extends StatelessWidget {
                 const Expanded(
                   child: Text(
                     '命令模板',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontWeight: FontWeight.w700),
                   ),
                 ),
@@ -305,6 +399,11 @@ class _TemplatePanel extends StatelessWidget {
                   tooltip: '新建命令',
                   onPressed: state.saving ? null : onNew,
                   icon: const Icon(Icons.add_rounded),
+                ),
+                IconButton(
+                  tooltip: '折叠命令模板',
+                  onPressed: onToggle,
+                  icon: const Icon(Icons.keyboard_double_arrow_left_rounded),
                 ),
               ],
             ),
@@ -424,219 +523,191 @@ class _CommandEditor extends StatelessWidget {
   const _CommandEditor({
     required this.state,
     required this.device,
-    required this.connected,
     required this.viewModel,
     required this.onSave,
     required this.onExecute,
-    required this.onConfigure,
   });
   final CustomCommandState state;
-  final AndroidDevice device;
-  final bool connected;
+  final AndroidDevice? device;
   final CustomCommandViewModel viewModel;
   final VoidCallback onSave, onExecute;
-  final ValueChanged<CommandParameter> onConfigure;
 
   @override
   Widget build(BuildContext context) {
     final draft = state.draft;
     final validation = draft.validation;
     final colors = Theme.of(context).colorScheme;
-    final preview = validation.arguments == null
+    final parsed = validation.command;
+    final preview = parsed == null
         ? null
-        : CommandParser.preview(device.serial, validation.arguments!);
+        : CommandParser.preview(parsed.arguments);
+    final target = parsed == null
+        ? null
+        : parsed.target == null && device != null
+        ? '默认设备 ${device!.name} (${device!.serial})'
+        : parsed.targetFor(device?.serial);
     final small = Theme.of(context).textTheme.bodySmall;
     return _Panel(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    draft.templateId == null ? '临时命令 / 新模板' : '编辑命令模板',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.w700),
-                  ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: state.saving ? null : onSave,
-                  icon: const Icon(Icons.save_outlined, size: 18),
-                  label: Text(draft.templateId == null ? '保存模板' : '保存修改'),
-                ),
-              ],
+            padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final saveLabel = draft.templateId == null ? '保存模板' : '保存修改';
+                final title = draft.name.isEmpty ? '临时命令' : draft.name;
+                return Row(
+                  children: [
+                    Expanded(
+                      child: Tooltip(
+                        message: title,
+                        child: Text(
+                          title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 90,
+                      child: TextFormField(
+                        key: ValueKey('timeout-${draft.revision}'),
+                        initialValue: draft.timeoutText,
+                        onChanged: viewModel.setTimeout,
+                        keyboardType: TextInputType.number,
+                        inputFormatters: [
+                          FilteringTextInputFormatter.digitsOnly,
+                        ],
+                        decoration: const InputDecoration(
+                          labelText: '超时（秒）',
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 8,
+                          ),
+                          isDense: true,
+                          border: OutlineInputBorder(),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    if (constraints.maxWidth < 340)
+                      IconButton(
+                        tooltip: saveLabel,
+                        onPressed: state.saving ? null : onSave,
+                        icon: const Icon(Icons.save_outlined, size: 19),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        onPressed: state.saving ? null : onSave,
+                        icon: const Icon(Icons.save_outlined, size: 18),
+                        label: Text(saveLabel),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
           const Divider(height: 1),
           Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.all(11),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final commandHeight = math.max(
+                  84.0,
+                  constraints.maxHeight - 64,
+                );
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: TextFormField(
-                          key: ValueKey('name-${draft.revision}'),
-                          initialValue: draft.name,
-                          onChanged: viewModel.setName,
-                          decoration: const InputDecoration(
-                            labelText: '模板名称',
-                            hintText: '临时执行可留空',
-                            isDense: true,
-                            border: OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
                       SizedBox(
-                        width: 118,
+                        height: commandHeight,
                         child: TextFormField(
-                          key: ValueKey('timeout-${draft.revision}'),
-                          initialValue: draft.timeoutText,
-                          onChanged: viewModel.setTimeout,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
+                          key: ValueKey('command-${draft.revision}'),
+                          initialValue: draft.command,
+                          onChanged: viewModel.setCommand,
+                          expands: true,
+                          minLines: null,
+                          maxLines: null,
+                          textAlignVertical: TextAlignVertical.top,
+                          style: const TextStyle(fontFamily: 'monospace'),
                           decoration: const InputDecoration(
-                            labelText: '超时（秒）',
-                            isDense: true,
+                            labelText: 'ADB 命令',
+                            hintText: 'adb devices -l',
+                            alignLabelWithHint: true,
                             border: OutlineInputBorder(),
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    key: ValueKey('description-${draft.revision}'),
-                    initialValue: draft.description,
-                    onChanged: viewModel.setDescription,
-                    decoration: const InputDecoration(
-                      labelText: '说明（可选）',
-                      isDense: true,
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextFormField(
-                    key: ValueKey('command-${draft.revision}'),
-                    initialValue: draft.command,
-                    onChanged: viewModel.setCommand,
-                    minLines: 2,
-                    maxLines: 5,
-                    style: const TextStyle(fontFamily: 'monospace'),
-                    decoration: const InputDecoration(
-                      labelText: 'ADB 命令',
-                      hintText: 'adb shell dumpsys package {{package}}',
-                      alignLabelWithHint: true,
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    '使用 {{参数名}} 定义参数，当前设备由应用自动指定。本机相对路径默认以用户主目录为基准。',
-                    style: small,
-                  ),
-                  if (draft.parameters.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    const Text(
-                      '运行时参数',
-                      style: TextStyle(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 8),
-                    for (final parameter in draft.parameters)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: TextFormField(
-                                key: ValueKey((
-                                  draft.revision,
-                                  parameter.name,
-                                  parameter.defaultValue,
-                                  parameter.label,
-                                )),
-                                initialValue: draft.valueOf(parameter),
-                                onChanged: (value) => viewModel
-                                    .setParameterValue(parameter.name, value),
-                                decoration: InputDecoration(
-                                  labelText:
-                                      '${parameter.label}${parameter.isRequired ? ' *' : ''}',
-                                  helperText: '{{${parameter.name}}}',
-                                  isDense: true,
-                                  border: const OutlineInputBorder(),
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: colors.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: preview != null
+                            ? SelectableText(
+                                preview,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                ),
+                              )
+                            : Text(
+                                draft.command.trim().isEmpty
+                                    ? '输入命令后展示完整命令。'
+                                    : validation.error ?? '请输入有效的 ADB 命令。',
+                                style: TextStyle(
+                                  color: draft.command.trim().isEmpty
+                                      ? colors.onSurfaceVariant
+                                      : colors.error,
+                                  fontSize: 12,
                                 ),
                               ),
-                            ),
-                            IconButton(
-                              tooltip: '配置参数 ${parameter.name}',
-                              onPressed: () => onConfigure(parameter),
-                              icon: const Icon(
-                                Icons.settings_outlined,
-                                size: 19,
-                              ),
-                            ),
-                          ],
-                        ),
                       ),
-                  ],
-                  const SizedBox(height: 8),
-                  Text('目标设备：${device.name} (${device.serial})', style: small),
-                  const SizedBox(height: 5),
-                  Container(
-                    padding: const EdgeInsets.all(9),
-                    decoration: BoxDecoration(
-                      color: colors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: preview != null
-                        ? SelectableText(
-                            preview,
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 12,
-                            ),
-                          )
-                        : Text(
-                            draft.command.trim().isEmpty
-                                ? '填写命令和参数后展示完整命令。'
-                                : validation.error ?? '请填写命令参数。',
-                            style: TextStyle(
-                              color: draft.command.trim().isEmpty
-                                  ? colors.onSurfaceVariant
-                                  : colors.error,
-                              fontSize: 12,
-                            ),
-                          ),
+                      const SizedBox(height: 6),
+                      if (target != null) Text('设备选择：$target', style: small),
+                      Text('本机相对路径默认以用户主目录为基准。', style: small),
+                    ],
                   ),
-                ],
-              ),
+                );
+              },
             ),
           ),
           const Divider(height: 1),
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 10, 8),
+            padding: const EdgeInsets.fromLTRB(12, 2, 8, 2),
             child: Row(
               children: [
                 Expanded(
-                  child: Text(
-                    connected ? '将使用内置 ADB 执行' : '设备当前不可用',
-                    style: small,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                  child: Tooltip(
+                    message: validation.error ?? '将使用内置 ADB 执行',
+                    child: Text(
+                      validation.error ?? '将使用内置 ADB 执行',
+                      style: small?.copyWith(
+                        color:
+                            draft.command.trim().isNotEmpty &&
+                                validation.error != null
+                            ? colors.error
+                            : colors.onSurfaceVariant,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
                 FilledButton.icon(
-                  onPressed: connected && preview != null ? onExecute : null,
+                  onPressed: preview != null ? onExecute : null,
                   icon: const Icon(Icons.play_arrow_rounded, size: 20),
                   label: const Text('执行'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                  ),
                 ),
               ],
             ),
@@ -647,6 +718,8 @@ class _CommandEditor extends StatelessWidget {
   }
 }
 
+enum _RunningCommandAction { input, closeInput, cancel }
+
 class _CommandOutputPanel extends StatelessWidget {
   const _CommandOutputPanel({
     required this.state,
@@ -655,6 +728,8 @@ class _CommandOutputPanel extends StatelessWidget {
     required this.onFollow,
     required this.onSelect,
     required this.onCancel,
+    required this.onInput,
+    required this.onCloseInput,
     required this.onCopy,
     required this.onExport,
   });
@@ -663,6 +738,8 @@ class _CommandOutputPanel extends StatelessWidget {
   final bool followOutput;
   final VoidCallback onFollow;
   final ValueChanged<int> onSelect, onCancel;
+  final ValueChanged<int> onCloseInput;
+  final ValueChanged<CommandTaskResult> onInput;
   final ValueChanged<CommandTaskResult> onCopy, onExport;
 
   @override
@@ -676,17 +753,73 @@ class _CommandOutputPanel extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(12, 5, 5, 4),
+            padding: const EdgeInsets.fromLTRB(12, 2, 5, 2),
             child: Row(
               children: [
-                const Expanded(
-                  child: Text(
-                    '命令任务与输出',
-                    style: TextStyle(fontWeight: FontWeight.w700),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                Expanded(
+                  child: result == null
+                      ? const Text(
+                          '命令任务与输出',
+                          style: TextStyle(fontWeight: FontWeight.w700),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      : DropdownButton<int>(
+                          value: result.task.id,
+                          isExpanded: true,
+                          isDense: true,
+                          underline: const SizedBox.shrink(),
+                          items: [
+                            for (final item in tasks)
+                              DropdownMenuItem(
+                                value: item.task.id,
+                                child: Text(
+                                  '#${item.task.id} ${item.task.name} · ${item.status.label}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                          ],
+                          onChanged: (id) {
+                            if (id != null) onSelect(id);
+                          },
+                        ),
                 ),
+                if (result != null && result.acceptsInput)
+                  PopupMenuButton<_RunningCommandAction>(
+                    tooltip: '命令输入与取消',
+                    icon: const Icon(Icons.keyboard_alt_outlined, size: 20),
+                    onSelected: (action) {
+                      switch (action) {
+                        case _RunningCommandAction.input:
+                          onInput(result);
+                        case _RunningCommandAction.closeInput:
+                          onCloseInput(result.task.id);
+                        case _RunningCommandAction.cancel:
+                          onCancel(result.task.id);
+                      }
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(
+                        value: _RunningCommandAction.input,
+                        child: Text('发送输入'),
+                      ),
+                      PopupMenuItem(
+                        value: _RunningCommandAction.closeInput,
+                        child: Text('关闭输入（EOF）'),
+                      ),
+                      PopupMenuItem(
+                        value: _RunningCommandAction.cancel,
+                        child: Text('取消任务'),
+                      ),
+                    ],
+                  )
+                else if (result != null && result.status.canCancel)
+                  IconButton(
+                    tooltip: '取消任务',
+                    onPressed: () => onCancel(result.task.id),
+                    icon: const Icon(Icons.stop_circle_outlined, size: 20),
+                  ),
                 IconButton(
                   tooltip: followOutput ? '自动滚动：开启' : '自动滚动：关闭',
                   onPressed: onFollow,
@@ -716,164 +849,150 @@ class _CommandOutputPanel extends StatelessWidget {
           const Divider(height: 1),
           if (result == null)
             const Expanded(child: Center(child: Text('执行命令后在这里查看输出和任务结果。')))
-          else ...[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 3, 10, 0),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: DropdownButton<int>(
-                      value: result.task.id,
-                      isExpanded: true,
-                      underline: const SizedBox.shrink(),
-                      items: [
-                        for (final item in tasks)
-                          DropdownMenuItem(
-                            value: item.task.id,
+          else
+            Expanded(
+              child: CustomScrollView(
+                controller: scroll,
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Tooltip(
+                            message: result.task.command,
                             child: Text(
-                              '#${item.task.id} ${item.task.name} · ${item.status.label}',
-                              maxLines: 1,
+                              result.task.command,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                              ),
                             ),
                           ),
-                      ],
-                      onChanged: (id) {
-                        if (id != null) onSelect(id);
-                      },
-                    ),
-                  ),
-                  if (result.status.canCancel)
-                    TextButton(
-                      onPressed: () => onCancel(result.task.id),
-                      child: const Text('取消'),
-                    ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Tooltip(
-                    message: result.task.command,
-                    child: Text(
-                      result.task.command,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 12,
+                          const SizedBox(height: 3),
+                          Text('设备选择：${result.task.target}', style: small),
+                          Wrap(
+                            spacing: 12,
+                            runSpacing: 3,
+                            children: [
+                              Text(
+                                result.status.label,
+                                style: small?.copyWith(
+                                  color:
+                                      result.status ==
+                                              CommandTaskStatus.failed ||
+                                          result.status ==
+                                              CommandTaskStatus.timedOut
+                                      ? colors.error
+                                      : colors.primary,
+                                ),
+                              ),
+                              Text(
+                                '耗时 ${(result.elapsed.inMilliseconds / 1000).toStringAsFixed(1)} s',
+                                style: small,
+                              ),
+                              if (result.exitCode != null)
+                                Text('退出码 ${result.exitCode}', style: small),
+                              if (state.tasks.queued.isNotEmpty)
+                                Text(
+                                  '${state.tasks.queued.length} 项等待',
+                                  style: small,
+                                ),
+                            ],
+                          ),
+                          if (result.message != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 4),
+                              child: Tooltip(
+                                message: result.message!,
+                                child: Text(
+                                  result.message!,
+                                  style: small?.copyWith(color: colors.error),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          if (result.truncated)
+                            Text(
+                              '较早的输出已截断，仅保留最近的文本。',
+                              style: small?.copyWith(color: colors.error),
+                            ),
+                        ],
                       ),
                     ),
                   ),
-                  const SizedBox(height: 3),
-                  Wrap(
-                    spacing: 12,
-                    runSpacing: 3,
-                    children: [
-                      Text(
-                        result.status.label,
-                        style: small?.copyWith(
-                          color:
-                              result.status == CommandTaskStatus.failed ||
-                                  result.status == CommandTaskStatus.timedOut
-                              ? colors.error
-                              : colors.primary,
-                        ),
-                      ),
-                      Text(
-                        '耗时 ${(result.elapsed.inMilliseconds / 1000).toStringAsFixed(1)} s',
-                        style: small,
-                      ),
-                      if (result.exitCode != null)
-                        Text('退出码 ${result.exitCode}', style: small),
-                      if (state.tasks.queued.isNotEmpty)
-                        Text('${state.tasks.queued.length} 项等待', style: small),
-                    ],
+                  SliverToBoxAdapter(
+                    child:
+                        result.status == CommandTaskStatus.running ||
+                            result.status == CommandTaskStatus.stopping
+                        ? const LinearProgressIndicator(minHeight: 2)
+                        : const Divider(height: 1),
                   ),
-                  if (result.message != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Tooltip(
-                        message: result.message!,
+                  if (result.output.isEmpty)
+                    SliverFillRemaining(
+                      hasScrollBody: false,
+                      child: Center(
                         child: Text(
-                          result.message!,
-                          style: small?.copyWith(color: colors.error),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+                          result.status == CommandTaskStatus.queued
+                              ? '命令等待执行'
+                              : '暂无输出',
                         ),
-                      ),
-                    ),
-                  if (result.truncated)
-                    Text(
-                      '较早的输出已截断，仅保留最近的文本。',
-                      style: small?.copyWith(color: colors.error),
-                    ),
-                ],
-              ),
-            ),
-            if (result.status == CommandTaskStatus.running ||
-                result.status == CommandTaskStatus.stopping)
-              const LinearProgressIndicator(minHeight: 2)
-            else
-              const Divider(height: 1),
-            Expanded(
-              child: result.output.isEmpty
-                  ? Center(
-                      child: Text(
-                        result.status == CommandTaskStatus.queued
-                            ? '命令等待执行'
-                            : '暂无输出',
                       ),
                     )
-                  : ListView.builder(
-                      controller: scroll,
+                  else
+                    SliverPadding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
                         vertical: 7,
                       ),
-                      itemCount: result.output.length,
-                      itemBuilder: (context, index) {
-                        final chunk = result.output[index];
-                        final isError =
-                            chunk.source == CommandOutputSource.stderr;
-                        return Padding(
-                          padding: const EdgeInsets.only(bottom: 2),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              SizedBox(
-                                width: 54,
-                                child: Text(
-                                  chunk.source.name,
-                                  style: small?.copyWith(
-                                    fontSize: 11,
-                                    color: isError
-                                        ? colors.error
-                                        : colors.onSurfaceVariant,
+                      sliver: SliverList.builder(
+                        itemCount: result.output.length,
+                        itemBuilder: (context, index) {
+                          final chunk = result.output[index];
+                          final isError =
+                              chunk.source == CommandOutputSource.stderr;
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                SizedBox(
+                                  width: 54,
+                                  child: Text(
+                                    chunk.source.name,
+                                    style: small?.copyWith(
+                                      fontSize: 11,
+                                      color: isError
+                                          ? colors.error
+                                          : colors.onSurfaceVariant,
+                                    ),
                                   ),
                                 ),
-                              ),
-                              Expanded(
-                                child: SelectableText(
-                                  chunk.text,
-                                  style: TextStyle(
-                                    fontFamily: 'monospace',
-                                    fontSize: 12,
-                                    color: isError
-                                        ? colors.error
-                                        : colors.onSurface,
+                                Expanded(
+                                  child: SelectableText(
+                                    chunk.text,
+                                    style: TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                      color: isError
+                                          ? colors.error
+                                          : colors.onSurface,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                     ),
+                ],
+              ),
             ),
-          ],
         ],
       ),
     );

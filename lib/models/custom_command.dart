@@ -1,47 +1,16 @@
-class CommandParameter {
-  const CommandParameter({
-    required this.name,
-    required this.label,
-    this.defaultValue = '',
-    this.isRequired = true,
-  });
-
-  final String name;
-  final String label;
-  final String defaultValue;
-  final bool isRequired;
-
-  factory CommandParameter.fromJson(Map<String, dynamic> json) =>
-      CommandParameter(
-        name: json['name'] as String,
-        label: json['label'] as String,
-        defaultValue: json['defaultValue'] as String,
-        isRequired: json['required'] as bool,
-      );
-
-  Map<String, Object> toJson() => {
-    'name': name,
-    'label': label,
-    'defaultValue': defaultValue,
-    'required': isRequired,
-  };
-}
-
 class CommandTemplate {
-  CommandTemplate({
+  const CommandTemplate({
     required this.id,
     required this.name,
     required this.description,
     required this.command,
-    required Iterable<CommandParameter> parameters,
     required this.timeoutSeconds,
-  }) : parameters = List.unmodifiable(parameters);
+  });
 
   final String id;
   final String name;
   final String description;
   final String command;
-  final List<CommandParameter> parameters;
   final int timeoutSeconds;
 
   factory CommandTemplate.fromJson(Map<String, dynamic> json) =>
@@ -50,11 +19,6 @@ class CommandTemplate {
         name: json['name'] as String,
         description: json['description'] as String,
         command: json['command'] as String,
-        parameters: (json['parameters'] as List).map(
-          (value) => CommandParameter.fromJson(
-            Map<String, dynamic>.from(value as Map),
-          ),
-        ),
         timeoutSeconds: json['timeoutSeconds'] as int,
       );
 
@@ -63,7 +27,6 @@ class CommandTemplate {
     'name': name,
     'description': description,
     'command': command,
-    'parameters': parameters.map((parameter) => parameter.toJson()).toList(),
     'timeoutSeconds': timeoutSeconds,
   };
 }
@@ -86,6 +49,8 @@ class CommandTask {
   CommandTask({
     required this.id,
     required this.serial,
+    required this.defaultSerial,
+    required this.target,
     required this.name,
     required Iterable<String> arguments,
     required this.command,
@@ -95,7 +60,9 @@ class CommandTask {
        submittedAt = DateTime.now();
 
   final int id;
-  final String serial;
+  final String? serial;
+  final String? defaultSerial;
+  final String target;
   final String name;
   final List<String> arguments;
   final String command;
@@ -131,6 +98,7 @@ class CommandTaskResult {
     required this.elapsed,
     required this.output,
     required this.truncated,
+    this.acceptsInput = false,
     this.exitCode,
     this.message,
   });
@@ -140,6 +108,7 @@ class CommandTaskResult {
   final Duration elapsed;
   final List<CommandOutputChunk> output;
   final bool truncated;
+  final bool acceptsInput;
   final int? exitCode;
   final String? message;
 
@@ -162,7 +131,8 @@ class CommandTaskResult {
 
   String get exportText => [
     '命令：${task.name}',
-    '设备：${task.serial}',
+    '设备选择：${task.target}',
+    if (task.defaultSerial != null) 'ANDROID_SERIAL：${task.defaultSerial}',
     '执行命令：${task.command}',
     '本机工作目录：${task.workingDirectory}',
     '状态：${status.label}',

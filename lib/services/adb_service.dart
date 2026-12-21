@@ -69,16 +69,28 @@ class AdbService {
     String serial,
     List<String> arguments, {
     String? workingDirectory,
-  }) =>
-      _start(['-s', serial, ...arguments], workingDirectory: workingDirectory);
+  }) => startCommand([
+    '-s',
+    serial,
+    ...arguments,
+  ], workingDirectory: workingDirectory);
 
-  Future<Process> _start(List<String> arguments, {String? workingDirectory}) =>
-      Process.start(
-        tools.adb,
-        arguments,
-        environment: tools.environment,
-        workingDirectory: workingDirectory ?? tools.directory,
-      );
+  Future<Process> startCommand(
+    List<String> arguments, {
+    String? workingDirectory,
+    String? defaultSerial,
+  }) {
+    final environment = {...Platform.environment, ...tools.environment};
+    environment.remove('ANDROID_SERIAL');
+    if (defaultSerial != null) environment['ANDROID_SERIAL'] = defaultSerial;
+    return Process.start(
+      tools.adb,
+      arguments,
+      environment: environment,
+      includeParentEnvironment: false,
+      workingDirectory: workingDirectory ?? tools.directory,
+    );
+  }
 
   Future<String> _run(
     List<String> arguments, {
@@ -87,7 +99,7 @@ class AdbService {
     bool raw = false,
   }) async {
     cancellation?.check();
-    final process = await _start(arguments);
+    final process = await startCommand(arguments);
     cancellation?.attach(process);
     final stdout = process.stdout
         .transform(Utf8Decoder(allowMalformed: !raw))

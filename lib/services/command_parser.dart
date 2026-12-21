@@ -1,115 +1,152 @@
-import '../models/custom_command.dart';
-
 class CommandParser {
-  static final _marker = RegExp(
+  static final _legacyMarker = RegExp(
     r'\{\{([\p{L}_][\p{L}\p{N}_]*)\}\}',
     unicode: true,
   );
-  static final _leadingWord = RegExp(r'^\s*(\S+)');
   static final _space = RegExp(r'\s');
 
-  // These ADB commands operate on an explicitly selected transport. Server,
-  // discovery, connection and interactive console commands stay outside this page.
-  static const supportedCommands = {
-    'shell',
-    'get-state',
-    'get-serialno',
-    'get-devpath',
-    'logcat',
-    'install',
-    'install-multiple',
-    'install-multi-package',
-    'uninstall',
-    'push',
-    'pull',
-    'sync',
-    'bugreport',
-    'jdwp',
-    'forward',
-    'reverse',
-    'reboot',
-    'root',
-    'unroot',
-    'remount',
-    'usb',
-    'tcpip',
-    'disable-verity',
-    'enable-verity',
-    'wait-for-device',
-    'wait-for-disconnect',
-    'wait-for-recovery',
-    'wait-for-sideload',
-    'wait-for-bootloader',
-    'sideload',
+  static const _optionsWithValue = {
+    '-s',
+    '-t',
+    '-H',
+    '-P',
+    '-L',
+    '--one-device',
   };
 
-  static List<String> parameterNames(String command) => [
-    ..._marker.allMatches(command).map((match) => match.group(1)!).toSet(),
-  ];
+  static ParsedAdbCommand parse(String command) {
+    if (_legacyMarker.hasMatch(command)) {
+      throw const FormatException('请将命令中的 {{参数名}} 替换为实际内容。');
+    }
+    return _parse(command);
+  }
 
-  static ParsedCommand parse(String command) {
+  static ParsedAdbCommand _parse(String command) {
     if (command.contains('\u0000')) {
       throw const FormatException('命令不能包含 NUL 字符。');
     }
-    var text = command.trimLeft();
-    var first = _leadingWord.firstMatch(text);
-    if (first == null) throw const FormatException('请输入 ADB 命令。');
-    if (first.group(1) == 'adb' || first.group(1) == 'adb.exe') {
-      text = text.substring(first.end).trimLeft();
-      first = _leadingWord.firstMatch(text);
-      if (first == null) throw const FormatException('请输入 ADB 子命令。');
+    final tokens = _tokens(command).iterator;
+    if (!tokens.moveNext()) throw const FormatException('请输入 ADB 命令。');
+    var hasToken = true;
+    if (tokens.current.value == 'adb' || tokens.current.value == 'adb.exe') {
+      hasToken = tokens.moveNext();
     }
-    final subcommand = first.group(1)!;
-    if (!supportedCommands.contains(subcommand)) {
-      if (subcommand.startsWith('-')) {
-        throw const FormatException('请去掉 ADB 全局参数及设备选择参数，目标设备由应用指定。');
-      }
-      throw FormatException('不支持此设备级命令：$subcommand。');
-    }
-    final remainder = text.substring(first.end).trimLeft();
-    if (subcommand == 'shell') {
-      var script = remainder;
-      while (script.startsWith('-')) {
-        final option = _leadingWord.firstMatch(script)!;
-        if (!const {'-n', '-T', '-nT', '-Tn'}.contains(option.group(1))) {
-          throw const FormatException('shell 命令使用非交互模式，请移除其他 shell 选项。');
+
+    final arguments = <String>[];
+    String? explicitTarget;
+    var explicitServer = false;
+    while (hasToken && tokens.current.value.startsWith('-')) {
+      final option = tokens.current.value;
+      arguments.add(option);
+      final optionName = option.startsWith('--')
+          ? option.split('=').first
+          : option.length > 2
+          ? option.substring(0, 2)
+          : option;
+      String? value;
+      if (_optionsWithValue.contains(optionName)) {
+        if (option.length > optionName.length) {
+          value = option.substring(optionName.length);
+          if (optionName.startsWith('--') && value.startsWith('=')) {
+            value = value.substring(1);
+          }
+        } else {
+          if (!tokens.moveNext()) {
+            return ParsedAdbCommand(arguments, explicitTarget);
+          }
+          value = tokens.current.value;
+          arguments.add(value);
         }
-        script = script.substring(option.end).trimLeft();
       }
-      if (script.trim().isEmpty) {
-        throw const FormatException('请输入 Android shell 命令内容。');
+      switch (optionName) {
+        case '-s':
+          explicitTarget = '指定设备 ${value ?? ''}';
+        case '-t':
+          explicitTarget = '传输 ID ${value ?? ''}';
+        case '-d':
+          explicitTarget = 'USB 设备';
+        case '-e':
+          explicitTarget = 'TCP/IP 设备';
+        case '-H':
+        case '-P':
+        case '-L':
+          explicitServer = true;
       }
-      final names = _shellParameters(script);
-      return ParsedCommand._(subcommand, const [], script, names);
+      hasToken = tokens.moveNext();
+      if (option == '--') break;
     }
-    final arguments = _tokenize(remainder);
-    if (subcommand.startsWith('wait-for-') && arguments.isNotEmpty) {
-      throw const FormatException('等待设备的命令不支持串联其他 ADB 命令。');
-    }
-    final parameters = <String>{};
-    for (final argument in arguments) {
-      if (!argument.contains('{{')) continue;
-      final match = _marker.firstMatch(argument);
-      if (match == null || match.start != 0 || match.end != argument.length) {
-        throw const FormatException('参数占位符必须是独立的完整参数，例如 {{file}}。');
+
+    // wait-for-* can be followed by another ADB command in the same process.
+    while (hasToken && tokens.current.value.startsWith('wait-for-')) {
+      final wait = tokens.current.value;
+      arguments.add(wait);
+      if (explicitTarget == null) {
+        if (wait.startsWith('wait-for-usb-')) {
+          explicitTarget = '等待 USB 设备';
+        } else if (wait.startsWith('wait-for-local-')) {
+          explicitTarget = '等待本地模拟器';
+        } else if (wait.startsWith('wait-for-any-')) {
+          explicitTarget = '等待任意设备';
+        }
       }
-      parameters.add(match.group(1)!);
+      hasToken = tokens.moveNext();
     }
-    // The ADB server implements these forward variants across transports.
-    if (subcommand == 'forward' &&
-        arguments.any((arg) => arg == '--list' || arg == '--remove-all')) {
-      throw const FormatException('该 forward 选项作用于共享 ADB 服务，无法限定到当前设备。');
+    if (!hasToken) {
+      return ParsedAdbCommand(
+        arguments,
+        explicitTarget ?? (explicitServer ? '指定 ADB 服务' : null),
+      );
     }
-    return ParsedCommand._(
-      subcommand,
-      List.unmodifiable(arguments),
-      null,
-      List.unmodifiable(parameters),
+    final subcommand = tokens.current.value;
+    final remainder = command.substring(tokens.current.end).trimLeft();
+    arguments.add(subcommand);
+    if (subcommand == 'shell') {
+      arguments.addAll(_shellArguments(remainder));
+    } else if (subcommand == 'exec-in' || subcommand == 'exec-out') {
+      if (remainder.isNotEmpty) arguments.add(_remoteScript(remainder));
+    } else {
+      arguments.addAll(_tokens(remainder).map((token) => token.value));
+    }
+    return ParsedAdbCommand(
+      arguments,
+      explicitTarget ?? (explicitServer ? '指定 ADB 服务' : null),
     );
   }
 
-  static List<String> _tokenize(String input) {
-    final tokens = <String>[];
+  static List<String> _shellArguments(String input) {
+    final options = <String>[];
+    var script = input;
+    var ttySpecified = false;
+    while (script.startsWith('-')) {
+      final token = _tokens(script).first;
+      final option = token.value;
+      options.add(option);
+      script = script.substring(token.end).trimLeft();
+      if (option == '--') break;
+      if (option == '-e' && script.isNotEmpty) {
+        final escape = _tokens(script).first;
+        options.add(escape.value);
+        script = script.substring(escape.end).trimLeft();
+      } else if (!option.startsWith('--') &&
+          RegExp(r'^-[nTtx]+$').hasMatch(option)) {
+        ttySpecified |= option.contains('t') || option.contains('T');
+      }
+    }
+    // A pipe-backed input can support shell commands without allocating a PTY.
+    if (!ttySpecified) options.insert(0, '-T');
+    if (script.isNotEmpty) options.add(_remoteScript(script));
+    return options;
+  }
+
+  static String _remoteScript(String script) {
+    if (script.startsWith('"') || script.startsWith("'")) {
+      final token = _tokens(script).first;
+      if (token.end == script.length) return token.value;
+    }
+    return script;
+  }
+
+  static Iterable<({String value, int end})> _tokens(String input) sync* {
     var token = StringBuffer();
     String? quote;
     var started = false;
@@ -137,7 +174,7 @@ class CommandParser {
         quote = char;
         started = true;
       } else if (_space.hasMatch(char)) {
-        if (started) tokens.add(token.toString());
+        if (started) yield (value: token.toString(), end: i);
         token = StringBuffer();
         started = false;
       } else {
@@ -146,136 +183,55 @@ class CommandParser {
       }
     }
     if (quote != null) throw const FormatException('ADB 参数的引号未闭合。');
-    if (started) tokens.add(token.toString());
-    return tokens;
+    if (started) yield (value: token.toString(), end: input.length);
   }
 
-  static bool _shellBoundary(String char) =>
-      _space.hasMatch(char) || '|&;()<>'.contains(char);
-
-  static List<String> _shellParameters(String script) {
-    if (!script.contains('{{')) return const [];
-    final names = <String>{};
-    String? quote;
-    var boundary = true;
-    var comment = false;
-    for (var i = 0; i < script.length; i++) {
-      final char = script[i];
-      if (script.startsWith('{{', i)) {
-        final match = _marker.matchAsPrefix(script, i);
-        if (match == null ||
-            quote != null ||
-            comment ||
-            !boundary ||
-            (match.end < script.length && !_shellBoundary(script[match.end]))) {
-          throw const FormatException(
-            'shell 占位符必须位于引号外的独立参数位置，例如 dumpsys package {{package}}。',
-          );
-        }
-        names.add(match.group(1)!);
-        i = match.end - 1;
-        boundary = false;
-        continue;
-      }
-      if (comment) {
-        if (char == '\n') {
-          comment = false;
-          boundary = true;
-        }
-        continue;
-      }
-      if (char == '\\' && quote != "'" && i + 1 < script.length) {
-        if (script.startsWith('{{', i + 1)) {
-          throw const FormatException('占位符不能被转义。');
-        }
-        if (script[i + 1] != '\n') boundary = false;
-        i++;
-        continue;
-      }
-      if (quote != "'" &&
-          (char == '`' ||
-              script.startsWith(r'$(', i) ||
-              (quote == null && script.startsWith('<<', i)))) {
-        throw const FormatException(
-          '带参数的 shell 模板暂不支持命令替换、算术展开或 here-document。',
-        );
-      }
-      if (quote != null) {
-        if (char == quote) quote = null;
-        continue;
-      }
-      if (char == "'" || char == '"') {
-        quote = char;
-        boundary = false;
-      } else if (char == '#' && boundary) {
-        comment = true;
-      } else {
-        boundary = _shellBoundary(char);
-      }
+  // Convert defaults from version 1 templates into fixed command text.
+  // Placeholders without a usable default stay visible for manual editing.
+  static String migrateLegacyTemplate(
+    String command,
+    Map<String, String> defaults,
+  ) {
+    if (!_legacyMarker.hasMatch(command) || defaults.isEmpty) return command;
+    final arguments = _parse(command).arguments;
+    if (arguments.first == 'shell') {
+      final script = arguments.last.replaceAllMapped(_legacyMarker, (match) {
+        final value = defaults[match.group(1)];
+        return value == null ? match.group(0)! : shellQuote(value);
+      });
+      return 'adb shell $script';
     }
-    if (quote != null) throw const FormatException('shell 模板中的引号未闭合。');
-    return List.unmodifiable(names);
+    final migrated = arguments.map((argument) {
+      final match = _legacyMarker.firstMatch(argument);
+      if (match == null) return _displayArgument(argument);
+      final value = defaults[match.group(1)];
+      return value == null ? argument : _displayArgument(value);
+    });
+    return 'adb ${migrated.join(' ')}';
   }
 
   static String shellQuote(String value) =>
       "'${value.replaceAll("'", "'\\''")}'";
 
-  static String preview(String serial, List<String> arguments) {
-    final unquoted = RegExp(r'^[A-Za-z0-9_./:@%+=,-]+$');
-    String display(String value) =>
-        unquoted.hasMatch(value) ? value : shellQuote(value);
-    return ['adb', '-s', display(serial), ...arguments.map(display)].join(' ');
-  }
+  static final _unquoted = RegExp(r'^[A-Za-z0-9_./:@%+=,-]+$');
+
+  static String _displayArgument(String value) =>
+      _unquoted.hasMatch(value) ? value : shellQuote(value);
+
+  static String preview(List<String> arguments) =>
+      ['adb', ...arguments.map(_displayArgument)].join(' ');
 }
 
-class ParsedCommand {
-  const ParsedCommand._(
-    this.subcommand,
-    this.arguments,
-    this.shellScript,
-    this.parameterNames,
-  );
+class ParsedAdbCommand {
+  ParsedAdbCommand(List<String> arguments, this.target)
+    : arguments = List.unmodifiable(arguments);
 
-  final String subcommand;
   final List<String> arguments;
-  final String? shellScript;
-  final List<String> parameterNames;
+  // A null target means the workbench's current device is the default.
+  final String? target;
 
-  List<String> resolve(
-    List<CommandParameter> parameters,
-    Map<String, String> values,
-  ) {
-    final definitions = {
-      for (final parameter in parameters) parameter.name: parameter,
-    };
-    final actual = <String, String>{};
-    for (final name in parameterNames) {
-      final definition = definitions[name];
-      final value = values[name] ?? definition?.defaultValue ?? '';
-      if ((definition?.isRequired ?? true) && value.trim().isEmpty) {
-        throw FormatException('请填写参数：${definition?.label ?? name}。');
-      }
-      if (value.contains('\u0000')) {
-        throw FormatException('参数 $name 不能包含 NUL 字符。');
-      }
-      actual[name] = value;
-    }
-    final script = shellScript;
-    if (script != null) {
-      final rendered = script.replaceAllMapped(
-        CommandParser._marker,
-        (match) => CommandParser.shellQuote(actual[match.group(1)!]!),
-      );
-      return List.unmodifiable(['shell', '-n', '-T', rendered]);
-    }
-    final resolved = arguments.map((argument) {
-      final marker = CommandParser._marker.firstMatch(argument);
-      return marker == null ? argument : actual[marker.group(1)!]!;
-    }).toList();
-    if (subcommand == 'forward' &&
-        resolved.any((arg) => arg == '--list' || arg == '--remove-all')) {
-      throw const FormatException('该 forward 选项无法限定到当前设备。');
-    }
-    return List.unmodifiable([subcommand, ...resolved]);
-  }
+  String? defaultSerialFor(String? serial) => target == null ? serial : null;
+
+  String targetFor(String? serial) =>
+      target ?? (serial == null ? 'ADB 自动选择设备' : '默认设备 $serial');
 }

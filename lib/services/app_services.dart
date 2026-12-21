@@ -52,7 +52,6 @@ class AppServices {
       logs.handleDevices(snapshot);
       files.handleDevices(snapshot);
       fileTasks.handleDevices(snapshot);
-      commandTasks.handleDevices(snapshot);
     });
   }
 

@@ -9,7 +9,7 @@ import 'command_parser.dart';
 
 class CommandTemplateRepository {
   static const _key = 'custom_command_templates';
-  static const _version = 1;
+  static const _version = 2;
   static const defaultTimeoutSeconds = 30;
   static const maxTimeoutSeconds = 86400;
 
@@ -48,26 +48,35 @@ class CommandTemplateRepository {
 
   List<CommandTemplate> _decode(String raw) {
     final json = jsonDecode(raw) as Map<String, dynamic>;
-    if (json['schemaVersion'] != _version) {
+    final version = json['schemaVersion'];
+    if (version != 1 && version != _version) {
       throw const FormatException('不支持此命令模板版本。');
     }
-    final templates = (json['templates'] as List)
-        .map(
-          (value) =>
-              CommandTemplate.fromJson(Map<String, dynamic>.from(value as Map)),
-        )
-        .toList();
+    final templates = (json['templates'] as List).map((value) {
+      final data = Map<String, dynamic>.from(value as Map);
+      if (version == 1) {
+        final defaults = <String, String>{};
+        for (final parameter in data['parameters'] as List) {
+          final item = parameter as Map;
+          final defaultValue = item['defaultValue'] as String;
+          if (item['required'] == false || defaultValue.trim().isNotEmpty) {
+            defaults[item['name'] as String] = defaultValue;
+          }
+        }
+        data['command'] = CommandParser.migrateLegacyTemplate(
+          data['command'] as String,
+          defaults,
+        );
+      }
+      return CommandTemplate.fromJson(data);
+    }).toList();
     if (templates.map((template) => template.id).toSet().length !=
         templates.length) {
       throw const FormatException('命令模板 ID 重复。');
     }
     for (final template in templates) {
-      validate(
-        template.name,
-        template.command,
-        template.parameters,
-        template.timeoutSeconds,
-      );
+      // Old templates may still require editing before they can execute.
+      _validateMetadata(template.name, template.timeoutSeconds);
     }
     return templates;
   }
@@ -77,29 +86,10 @@ class CommandTemplateRepository {
     if (!_closing) _updates.add(snapshot);
   }
 
-  static void validate(
-    String name,
-    String command,
-    List<CommandParameter> parameters,
-    int timeoutSeconds,
-  ) {
+  static void _validateMetadata(String name, int timeoutSeconds) {
     if (name.trim().isEmpty) throw const FormatException('请输入模板名称。');
     if (timeoutSeconds < 1 || timeoutSeconds > maxTimeoutSeconds) {
       throw const FormatException('超时时长须为 1–86400 秒。');
-    }
-    final parsed = CommandParser.parse(command);
-    final names = parameters.map((parameter) => parameter.name).toSet();
-    if (parameters.length != names.length ||
-        names.length != parsed.parameterNames.length ||
-        !names.containsAll(parsed.parameterNames)) {
-      throw const FormatException('参数配置与命令占位符不匹配。');
-    }
-    if (parameters.any(
-      (parameter) =>
-          parameter.label.trim().isEmpty ||
-          parameter.defaultValue.contains('\u0000'),
-    )) {
-      throw const FormatException('参数显示名称不能为空，默认值不能包含 NUL 字符。');
     }
   }
 
@@ -134,17 +124,16 @@ class CommandTemplateRepository {
     required String name,
     required String description,
     required String command,
-    required List<CommandParameter> parameters,
     required int timeoutSeconds,
   }) {
-    validate(name, command, parameters, timeoutSeconds);
+    _validateMetadata(name, timeoutSeconds);
+    CommandParser.parse(command);
     return _write((templates) {
       final template = CommandTemplate(
         id: id ?? _newId(),
         name: name.trim(),
         description: description.trim(),
         command: command,
-        parameters: parameters,
         timeoutSeconds: timeoutSeconds,
       );
       if (id == null) {
@@ -168,29 +157,20 @@ class CommandTemplateRepository {
   }
 
   static List<CommandTemplate> _examples() {
-    CommandTemplate sample(
-      String id,
-      String name,
-      String command, [
-      List<CommandParameter> parameters = const [],
-    ]) => CommandTemplate(
-      id: 'example-$id',
-      name: name,
-      description: '内置示例模板',
-      command: 'adb shell $command',
-      parameters: parameters,
-      timeoutSeconds: defaultTimeoutSeconds,
-    );
+    CommandTemplate sample(String id, String name, String command) =>
+        CommandTemplate(
+          id: 'example-$id',
+          name: name,
+          description: '内置示例模板',
+          command: 'adb shell $command',
+          timeoutSeconds: defaultTimeoutSeconds,
+        );
     return [
       sample('model', '查看设备型号', 'getprop ro.product.model'),
       sample('screen', '查看屏幕尺寸', 'wm size'),
       sample('battery', '查看电池信息', 'dumpsys battery'),
-      sample('package', '查看应用详情', 'dumpsys package {{package}}', const [
-        CommandParameter(name: 'package', label: '应用包名'),
-      ]),
-      sample('activity', '自定义启动应用', 'am start -n {{component}}', const [
-        CommandParameter(name: 'component', label: 'Activity 完整组件名'),
-      ]),
+      sample('package', '查看设置应用详情', 'dumpsys package com.android.settings'),
+      sample('activity', '打开系统设置', 'am start -a android.settings.SETTINGS'),
     ];
   }
 
