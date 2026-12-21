@@ -39,6 +39,7 @@ dependencies:
   path: ^1.9.1
   file_selector: ^1.1.0
   ffi: ^2.2.0
+  super_sliver_list: ^0.4.1
 
 dev_dependencies:
   flutter_test:

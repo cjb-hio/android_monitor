@@ -1,13 +1,16 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, RenderParagraph, ScrollDirection;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:super_sliver_list/super_sliver_list.dart';
 
 import '../models/device.dart';
 import '../models/logcat.dart';
 import '../view_models/logcat_view_model.dart';
 
-const _rowHeight = 34.0;
+typedef _FindSelection = ({int entryId, int occurrence});
 
 class LogcatPage extends ConsumerStatefulWidget {
   const LogcatPage({super.key, required this.device, required this.available});
@@ -20,11 +23,24 @@ class LogcatPage extends ConsumerStatefulWidget {
 
 class _LogcatPageState extends ConsumerState<LogcatPage> {
   final _scroll = ScrollController();
+  final _list = ListController();
+  final _findController = TextEditingController();
+  final _findFocus = FocusNode();
   bool _followScheduled = false;
+  bool _findVisible = false;
+  _FindSelection? _activeFind;
+  BuildContext? _activeTextContext;
+
+  LogcatState get _state => ref.read(logcatProvider(widget.device.serial));
+  LogcatViewModel get _viewModel =>
+      ref.read(logcatProvider(widget.device.serial).notifier);
 
   @override
   void initState() {
     super.initState();
+    _findController.text = _state.findKeyword;
+    _findVisible = _findController.text.isNotEmpty;
+    HardwareKeyboard.instance.addHandler(_handleShortcut);
     _follow();
   }
 
@@ -43,39 +59,281 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
       _followScheduled = false;
       if (mounted &&
           _scroll.hasClients &&
-          ref.read(logcatProvider(widget.device.serial)).autoScroll) {
-        _scroll.jumpTo(_scroll.position.maxScrollExtent);
+          _list.isAttached &&
+          _list.numberOfItems > 0 &&
+          _state.autoScroll) {
+        _list.jumpToItem(
+          index: _list.numberOfItems - 1,
+          scrollController: _scroll,
+          alignment: 1,
+        );
       }
     });
   }
 
   void _preservePosition(LogcatState previous, LogcatState next) {
     if (!_scroll.hasClients ||
+        !_list.isAttached ||
         previous.session.dropped == next.session.dropped ||
         previous.selectedPackage != next.selectedPackage ||
         previous.keyword != next.keyword) {
       return;
     }
+    final range = _list.visibleRange;
     final oldEntries = previous.visibleEntries;
-    final oldOffset = _scroll.offset;
-    final oldIndex = (oldOffset / _rowHeight).floor();
-    if (oldIndex < 0 || oldIndex >= oldEntries.length) return;
-    final anchor = oldEntries[oldIndex].id;
-    final newIndex = next.visibleEntries.indexWhere(
-      (entry) => entry.id == anchor,
-    );
-    final offset = newIndex < 0
-        ? 0.0
-        : newIndex * _rowHeight + (oldOffset % _rowHeight);
+    if (range == null || range.$1 >= oldEntries.length) return;
+    final id = oldEntries[range.$1].id;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           !_scroll.hasClients ||
-          ref.read(logcatProvider(widget.device.serial)).autoScroll ||
-          (_scroll.offset - oldOffset).abs() > _rowHeight) {
+          !_list.isAttached ||
+          _state.autoScroll ||
+          _scroll.position.isScrollingNotifier.value) {
         return;
       }
-      _scroll.jumpTo(offset.clamp(0.0, _scroll.position.maxScrollExtent));
+      final entries = _state.visibleEntries;
+      if (entries.isEmpty) return;
+      final index = _entryIndex(entries, id);
+      final target = index < 0 ? 0 : index;
+      final visible = _list.visibleRange;
+      if (visible != null && target >= visible.$1 && target <= visible.$2) {
+        return;
+      }
+      if (target >= _list.numberOfItems) return;
+      _list.jumpToItem(index: target, scrollController: _scroll, alignment: 0);
     });
+  }
+
+  bool _handleShortcut(KeyEvent event) {
+    if (!mounted ||
+        event is! KeyDownEvent ||
+        ModalRoute.of(context)?.isCurrent != true ||
+        DefaultTabController.maybeOf(context)?.index != 2) {
+      return false;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.keyF &&
+        (keyboard.isControlPressed || keyboard.isMetaPressed) &&
+        !keyboard.isAltPressed) {
+      _openFind();
+      return true;
+    }
+    if (!_findVisible) return false;
+    if (key == LogicalKeyboardKey.f3) {
+      _navigateFind(keyboard.isShiftPressed ? -1 : 1);
+      return true;
+    }
+    if (key == LogicalKeyboardKey.escape) {
+      _closeFind();
+      return true;
+    }
+    return false;
+  }
+
+  void _openFind() {
+    if (_state.autoScroll) _viewModel.setAutoScroll(false);
+    void focusSearch() {
+      _findFocus.requestFocus();
+      _findController.selection = TextSelection(
+        baseOffset: 0,
+        extentOffset: _findController.text.length,
+      );
+    }
+
+    if (_findVisible) {
+      focusSearch();
+      return;
+    }
+    setState(() => _findVisible = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _findVisible) focusSearch();
+    });
+  }
+
+  void _closeFind() {
+    _findFocus.unfocus();
+    _findController.clear();
+    _viewModel.find('');
+    setState(() {
+      _findVisible = false;
+      _activeFind = null;
+      _activeTextContext = null;
+    });
+  }
+
+  LogFindRow? _activeRow(LogcatState state) {
+    final selected = _activeFind;
+    if (selected == null) return null;
+    return state.findRows
+        .where(
+          (row) =>
+              row.entryId == selected.entryId &&
+              selected.occurrence < row.tagCount + row.messageCount,
+        )
+        .firstOrNull;
+  }
+
+  int? _activeOrdinal(LogcatState state) {
+    final row = _activeRow(state);
+    return row == null ? null : row.firstMatch + _activeFind!.occurrence;
+  }
+
+  void _findChanged(String keyword) {
+    _viewModel.find(keyword);
+    if (_state.findCount > 0) {
+      _selectFind(0);
+    } else {
+      setState(() {
+        _activeFind = null;
+        _activeTextContext = null;
+      });
+    }
+  }
+
+  void _navigateFind(int direction) {
+    final state = _state;
+    final count = state.findCount;
+    if (count == 0) return;
+    final current = _activeOrdinal(state);
+    final next = current == null
+        ? (direction > 0 ? 0 : count - 1)
+        : (current + direction) % count;
+    _selectFind(next);
+  }
+
+  void _selectFind(int ordinal) {
+    final state = _state;
+    final row = state.findRows.lastWhere((row) => row.firstMatch <= ordinal);
+    final selected = (
+      entryId: row.entryId,
+      occurrence: ordinal - row.firstMatch,
+    );
+    setState(() {
+      _activeFind = selected;
+      _activeTextContext = null;
+    });
+    if (state.autoScroll) _viewModel.setAutoScroll(false);
+    _revealFind(selected, state.findKeyword);
+  }
+
+  Future<void> _revealFind(_FindSelection selected, String keyword) async {
+    bool isCurrent() =>
+        mounted &&
+        _findVisible &&
+        _activeFind == selected &&
+        _state.findKeyword == keyword;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!isCurrent() || !_scroll.hasClients || !_list.isAttached) return;
+    final row = _activeRow(_state);
+    if (row == null || row.rowIndex >= _list.numberOfItems) return;
+    // If the target is already laid out, reveal the exact occurrence.
+    if (_revealFindText(row, selected)) return;
+    _list.jumpToItem(
+      index: row.rowIndex,
+      scrollController: _scroll,
+      alignment: 0,
+    );
+    await WidgetsBinding.instance.endOfFrame;
+    if (!isCurrent() || !_scroll.hasClients || !_list.isAttached) return;
+    final updated = _activeRow(_state);
+    if (updated != null) _revealFindText(updated, selected);
+  }
+
+  bool _revealFindText(LogFindRow row, _FindSelection selected) {
+    final visible = _list.visibleRange;
+    if (visible == null ||
+        row.rowIndex < visible.$1 ||
+        row.rowIndex > visible.$2) {
+      return false;
+    }
+    final textContext = _activeTextContext;
+    if (textContext == null || !textContext.mounted) return false;
+    final paragraph = textContext.findRenderObject();
+    if (paragraph is! RenderParagraph ||
+        !paragraph.hasSize ||
+        !paragraph.attached) {
+      return false;
+    }
+    final state = _state;
+    final pattern = state.findPattern;
+    if (pattern == null) return false;
+    final entry = state.visibleEntries[row.rowIndex];
+    final inTag = selected.occurrence < row.tagCount;
+    final index = inTag
+        ? selected.occurrence
+        : selected.occurrence - row.tagCount;
+    final text = inTag ? entry.tag : entry.message;
+    final match = pattern.allMatches(text).elementAtOrNull(index);
+    if (match == null) return false;
+    final boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: match.start, extentOffset: match.end),
+    );
+    if (boxes.isEmpty) return false;
+    final viewport = RenderAbstractViewport.of(paragraph);
+    final offset = viewport
+        .getOffsetToReveal(paragraph, 0.5, rect: boxes.first.toRect())
+        .offset;
+    if (!offset.isFinite) return false;
+    _scroll.jumpTo(
+      offset.clamp(
+        _scroll.position.minScrollExtent,
+        _scroll.position.maxScrollExtent,
+      ),
+    );
+    return true;
+  }
+
+  Widget _logText(
+    String text,
+    RegExp? pattern,
+    TextStyle style, {
+    int? activeIndex,
+  }) => MouseRegion(
+    cursor: SystemMouseCursors.text,
+    child: Builder(
+      builder: (context) {
+        if (activeIndex != null) _activeTextContext = context;
+        return RichText(
+          text: _highlight(
+            text,
+            pattern,
+            DefaultTextStyle.of(context).style.merge(style),
+            activeIndex: activeIndex,
+          ),
+          textScaler: MediaQuery.textScalerOf(context),
+          selectionRegistrar: SelectionContainer.maybeOf(context),
+          selectionColor:
+              DefaultSelectionStyle.of(context).selectionColor ??
+              Theme.of(context).colorScheme.primary.withValues(alpha: 0.25),
+        );
+      },
+    ),
+  );
+
+  int _entryIndex(List<LogEntry> entries, int id) {
+    var low = 0;
+    var high = entries.length - 1;
+    while (low <= high) {
+      final middle = (low + high) ~/ 2;
+      final entryId = entries[middle].id;
+      if (entryId == id) return middle;
+      if (entryId < id) {
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return -1;
+  }
+
+  Future<void> _copyLog(LogEntry entry) async {
+    try {
+      await Clipboard.setData(ClipboardData(text: entry.raw));
+      _notice('已复制整条日志。');
+    } catch (error) {
+      _notice('复制日志失败：$error');
+    }
   }
 
   Future<void> _export(List<LogEntry> entries) async {
@@ -103,47 +361,12 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
     }
   }
 
-  void _showLog(LogEntry entry, RegExp? pattern) => showDialog<void>(
-    context: context,
-    builder: (context) => AlertDialog(
-      title: Text(entry.tag.isEmpty ? '日志详情' : entry.tag),
-      content: SizedBox(
-        width: 620,
-        child: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (entry.time.isNotEmpty)
-                Text(
-                  '${entry.time}    PID ${entry.pid}    TID ${entry.tid}    ${entry.level}',
-                ),
-              const SizedBox(height: 14),
-              SelectableText.rich(
-                _highlight(
-                  entry.message,
-                  pattern,
-                  TextStyle(
-                    color: Theme.of(context).colorScheme.onSurface,
-                    fontFamily: 'monospace',
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('关闭'),
-        ),
-      ],
-    ),
-  );
-
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleShortcut);
+    _findController.dispose();
+    _findFocus.dispose();
+    _list.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -168,7 +391,8 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
     });
     final session = state.session;
     final entries = state.visibleEntries;
-    final pattern = state.searchPattern;
+    final pattern = state.findPattern ?? state.searchPattern;
+    final findRow = _activeRow(state);
     final connected =
         widget.available && widget.device.status == ConnectionStatus.connected;
     final colors = Theme.of(context).colorScheme;
@@ -262,6 +486,11 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                   ),
                 ),
               ),
+              OutlinedButton.icon(
+                onPressed: _openFind,
+                icon: const Icon(Icons.search_rounded, size: 19),
+                label: const Text('查找'),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -313,7 +542,7 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                     onChanged: viewModel.search,
                     decoration: const InputDecoration(
                       isDense: true,
-                      hintText: '搜索关键字',
+                      hintText: '过滤关键字',
                       prefixIcon: Icon(Icons.search_rounded, size: 20),
                       border: OutlineInputBorder(),
                     ),
@@ -390,6 +619,19 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
               ),
             ),
           const SizedBox(height: 10),
+          if (_findVisible) ...[
+            _FindBar(
+              controller: _findController,
+              focus: _findFocus,
+              count: state.findCount,
+              active: _activeOrdinal(state),
+              onChanged: _findChanged,
+              onPrevious: () => _navigateFind(-1),
+              onNext: () => _navigateFind(1),
+              onClose: _closeFind,
+            ),
+            const SizedBox(height: 8),
+          ],
           Expanded(
             child: Card(
               elevation: 0,
@@ -427,36 +669,68 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                                   : '点击「开始」采集日志。',
                             ),
                           )
-                        : Scrollbar(
-                            controller: _scroll,
-                            child: NotificationListener<ScrollNotification>(
-                              onNotification: (notification) {
-                                if (state.autoScroll &&
-                                    notification is UserScrollNotification &&
-                                    notification.direction ==
-                                        ScrollDirection.forward) {
-                                  viewModel.setAutoScroll(false);
-                                }
-                                return false;
-                              },
-                              child: ListView.builder(
-                                key: PageStorageKey(
-                                  'log-list-${widget.device.serial}',
-                                ),
-                                controller: _scroll,
-                                itemExtent: _rowHeight,
-                                itemCount: entries.length,
-                                itemBuilder: (context, index) {
-                                  final entry = entries[index];
-                                  final style = TextStyle(
-                                    fontSize: 12,
-                                    fontFamily: 'monospace',
-                                    color: _levelColor(colors, entry.level),
-                                  );
-                                  return InkWell(
-                                    onTap: () => _showLog(entry, pattern),
-                                    child: Container(
+                        : SelectionArea(
+                            onSelectionChanged: (content) {
+                              if (content != null &&
+                                  content.plainText.isNotEmpty &&
+                                  _state.autoScroll) {
+                                viewModel.setAutoScroll(false);
+                              }
+                            },
+                            child: Scrollbar(
+                              controller: _scroll,
+                              child: NotificationListener<ScrollNotification>(
+                                onNotification: (notification) {
+                                  if (_state.autoScroll &&
+                                      notification is UserScrollNotification &&
+                                      notification.direction ==
+                                          ScrollDirection.forward) {
+                                    viewModel.setAutoScroll(false);
+                                  }
+                                  return false;
+                                },
+                                child: SuperListView.builder(
+                                  key: PageStorageKey(
+                                    'log-list-${widget.device.serial}',
+                                  ),
+                                  controller: _scroll,
+                                  listController: _list,
+                                  itemCount: entries.length,
+                                  findChildIndexCallback: (key) {
+                                    if (key is! ValueKey<int>) return null;
+                                    final index = _entryIndex(
+                                      entries,
+                                      key.value,
+                                    );
+                                    return index < 0 ? null : index;
+                                  },
+                                  itemBuilder: (context, index) {
+                                    final entry = entries[index];
+                                    final style = TextStyle(
+                                      fontSize: 12,
+                                      fontFamily: 'monospace',
+                                      color: _levelColor(colors, entry.level),
+                                    );
+                                    final active = findRow?.entryId == entry.id
+                                        ? _activeFind?.occurrence
+                                        : null;
+                                    final tagIndex =
+                                        active != null &&
+                                            active < findRow!.tagCount
+                                        ? active
+                                        : null;
+                                    final messageIndex =
+                                        active != null &&
+                                            active >= findRow!.tagCount
+                                        ? active - findRow.tagCount
+                                        : null;
+                                    return Container(
+                                      key: ValueKey(entry.id),
                                       decoration: BoxDecoration(
+                                        color: active == null
+                                            ? null
+                                            : colors.primaryContainer
+                                                  .withValues(alpha: 0.35),
                                         border: Border(
                                           bottom: BorderSide(
                                             color: Theme.of(
@@ -468,20 +742,13 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                                       ),
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 9,
+                                        vertical: 7,
                                       ),
-                                      alignment: Alignment.center,
                                       child: _LogColumns(
-                                        time: Text(
-                                          entry.time,
-                                          style: style,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
+                                        time: Text(entry.time, style: style),
                                         pid: Text(
                                           entry.pid?.toString() ?? '',
                                           style: style,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
                                         ),
                                         level: Text(
                                           entry.level,
@@ -489,24 +756,37 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                                             fontWeight: FontWeight.w700,
                                           ),
                                         ),
-                                        tag: Text.rich(
-                                          _highlight(entry.tag, pattern, style),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                        tag: _logText(
+                                          entry.tag,
+                                          pattern,
+                                          style,
+                                          activeIndex: tagIndex,
                                         ),
-                                        message: Text.rich(
-                                          _highlight(
-                                            entry.message,
-                                            pattern,
-                                            style,
+                                        message: _logText(
+                                          entry.message,
+                                          pattern,
+                                          style,
+                                          activeIndex: messageIndex,
+                                        ),
+                                        action: IconButton(
+                                          tooltip: '复制整条日志',
+                                          onPressed: () => _copyLog(entry),
+                                          icon: const Icon(
+                                            Icons.copy_outlined,
+                                            size: 16,
                                           ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
+                                          color: colors.onSurfaceVariant,
+                                          style: IconButton.styleFrom(
+                                            padding: EdgeInsets.zero,
+                                            minimumSize: const Size(24, 24),
+                                            tapTargetSize: MaterialTapTargetSize
+                                                .shrinkWrap,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  );
-                                },
+                                    );
+                                  },
+                                ),
                               ),
                             ),
                           ),
@@ -521,6 +801,76 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
   }
 }
 
+class _FindBar extends StatelessWidget {
+  const _FindBar({
+    required this.controller,
+    required this.focus,
+    required this.count,
+    required this.active,
+    required this.onChanged,
+    required this.onPrevious,
+    required this.onNext,
+    required this.onClose,
+  });
+
+  final TextEditingController controller;
+  final FocusNode focus;
+  final int count;
+  final int? active;
+  final ValueChanged<String> onChanged;
+  final VoidCallback onPrevious, onNext, onClose;
+
+  @override
+  Widget build(BuildContext context) => Row(
+    children: [
+      Expanded(
+        child: CallbackShortcuts(
+          bindings: {
+            const SingleActivator(LogicalKeyboardKey.enter, shift: true):
+                onPrevious,
+          },
+          child: TextField(
+            controller: controller,
+            focusNode: focus,
+            onChanged: onChanged,
+            onEditingComplete: () {},
+            onSubmitted: (_) {
+              if (HardwareKeyboard.instance.isShiftPressed) {
+                onPrevious();
+              } else {
+                onNext();
+              }
+            },
+            decoration: const InputDecoration(
+              isDense: true,
+              hintText: '在日志中查找',
+              prefixIcon: Icon(Icons.search_rounded, size: 20),
+              border: OutlineInputBorder(),
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(width: 8),
+      Text('${active == null ? 0 : active! + 1} / $count'),
+      IconButton(
+        tooltip: '上一个（Shift+Enter）',
+        onPressed: count == 0 ? null : onPrevious,
+        icon: const Icon(Icons.keyboard_arrow_up_rounded),
+      ),
+      IconButton(
+        tooltip: '下一个（Enter）',
+        onPressed: count == 0 ? null : onNext,
+        icon: const Icon(Icons.keyboard_arrow_down_rounded),
+      ),
+      IconButton(
+        tooltip: '关闭查找（Esc）',
+        onPressed: onClose,
+        icon: const Icon(Icons.close_rounded),
+      ),
+    ],
+  );
+}
+
 class _LogColumns extends StatelessWidget {
   const _LogColumns({
     required this.time,
@@ -528,18 +878,28 @@ class _LogColumns extends StatelessWidget {
     required this.level,
     required this.tag,
     required this.message,
+    this.action,
   });
   final Widget time, pid, level, tag, message;
+  final Widget? action;
   @override
-  Widget build(BuildContext context) => Row(
-    children: [
-      SizedBox(width: 165, child: time),
-      SizedBox(width: 58, child: pid),
-      SizedBox(width: 39, child: level),
-      SizedBox(width: 110, child: tag),
-      const SizedBox(width: 8),
-      Expanded(child: message),
-    ],
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final compact = constraints.maxWidth < 560;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: compact ? 112 : 165, child: time),
+          SizedBox(width: compact ? 45 : 58, child: pid),
+          SizedBox(width: compact ? 30 : 39, child: level),
+          SizedBox(width: compact ? 75 : 110, child: tag),
+          const SizedBox(width: 8),
+          Expanded(child: message),
+          const SizedBox(width: 4),
+          SizedBox(width: 28, height: 24, child: action),
+        ],
+      );
+    },
   );
 }
 
@@ -552,10 +912,16 @@ Color _levelColor(ColorScheme colors, String level) => switch (level) {
   _ => colors.onSurface,
 };
 
-TextSpan _highlight(String text, RegExp? pattern, TextStyle style) {
+TextSpan _highlight(
+  String text,
+  RegExp? pattern,
+  TextStyle style, {
+  int? activeIndex,
+}) {
   if (pattern == null) return TextSpan(text: text, style: style);
   final segments = <TextSpan>[];
   var last = 0;
+  var index = 0;
   for (final match in pattern.allMatches(text)) {
     if (match.start > last) {
       segments.add(TextSpan(text: text.substring(last, match.start)));
@@ -563,13 +929,16 @@ TextSpan _highlight(String text, RegExp? pattern, TextStyle style) {
     segments.add(
       TextSpan(
         text: match[0],
-        style: const TextStyle(
-          backgroundColor: Color(0xFFFFE29A),
-          color: Color(0xFF332711),
+        style: TextStyle(
+          backgroundColor: index == activeIndex
+              ? const Color(0xFFF2A945)
+              : const Color(0xFFFFE29A),
+          color: const Color(0xFF332711),
         ),
       ),
     );
     last = match.end;
+    index++;
   }
   if (last < text.length) segments.add(TextSpan(text: text.substring(last)));
   return TextSpan(style: style, children: segments);
