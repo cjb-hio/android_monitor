@@ -1,7 +1,14 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, RenderParagraph, ScrollDirection;
+    show
+        RenderAbstractViewport,
+        RenderParagraph,
+        ScrollDirection,
+        SelectAllSelectionEvent,
+        SelectedContent,
+        SelectionResult,
+        SelectParagraphSelectionEvent;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
@@ -325,15 +332,6 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
       }
     }
     return -1;
-  }
-
-  Future<void> _copyLog(LogEntry entry) async {
-    try {
-      await Clipboard.setData(ClipboardData(text: entry.raw));
-      _notice('已复制整条日志。');
-    } catch (error) {
-      _notice('复制日志失败：$error');
-    }
   }
 
   Future<void> _export(List<LogEntry> entries) async {
@@ -724,63 +722,50 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                                             active >= findRow!.tagCount
                                         ? active - findRow.tagCount
                                         : null;
-                                    return Container(
+                                    return _LogRowSelection(
                                       key: ValueKey(entry.id),
-                                      decoration: BoxDecoration(
-                                        color: active == null
-                                            ? null
-                                            : colors.primaryContainer
-                                                  .withValues(alpha: 0.35),
-                                        border: Border(
-                                          bottom: BorderSide(
-                                            color: Theme.of(
-                                              context,
-                                            ).dividerColor,
-                                            width: 0.5,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: active == null
+                                              ? null
+                                              : colors.primaryContainer
+                                                    .withValues(alpha: 0.35),
+                                          border: Border(
+                                            bottom: BorderSide(
+                                              color: Theme.of(
+                                                context,
+                                              ).dividerColor,
+                                              width: 0.5,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 7,
-                                      ),
-                                      child: _LogColumns(
-                                        time: Text(entry.time, style: style),
-                                        pid: Text(
-                                          entry.pid?.toString() ?? '',
-                                          style: style,
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 9,
+                                          vertical: 7,
                                         ),
-                                        level: Text(
-                                          entry.level,
-                                          style: style.copyWith(
-                                            fontWeight: FontWeight.w700,
+                                        child: _LogColumns(
+                                          time: Text(entry.time, style: style),
+                                          pid: Text(
+                                            entry.pid?.toString() ?? '',
+                                            style: style,
                                           ),
-                                        ),
-                                        tag: _logText(
-                                          entry.tag,
-                                          pattern,
-                                          style,
-                                          activeIndex: tagIndex,
-                                        ),
-                                        message: _logText(
-                                          entry.message,
-                                          pattern,
-                                          style,
-                                          activeIndex: messageIndex,
-                                        ),
-                                        action: IconButton(
-                                          tooltip: '复制整条日志',
-                                          onPressed: () => _copyLog(entry),
-                                          icon: const Icon(
-                                            Icons.copy_outlined,
-                                            size: 16,
+                                          level: Text(
+                                            entry.level,
+                                            style: style.copyWith(
+                                              fontWeight: FontWeight.w700,
+                                            ),
                                           ),
-                                          color: colors.onSurfaceVariant,
-                                          style: IconButton.styleFrom(
-                                            padding: EdgeInsets.zero,
-                                            minimumSize: const Size(24, 24),
-                                            tapTargetSize: MaterialTapTargetSize
-                                                .shrinkWrap,
+                                          tag: _logText(
+                                            entry.tag,
+                                            pattern,
+                                            style,
+                                            activeIndex: tagIndex,
+                                          ),
+                                          message: _logText(
+                                            entry.message,
+                                            pattern,
+                                            style,
+                                            activeIndex: messageIndex,
                                           ),
                                         ),
                                       ),
@@ -871,6 +856,58 @@ class _FindBar extends StatelessWidget {
   );
 }
 
+// Flutter concatenates selected text fragments without separators. Grouping
+// each row preserves the field order even when its message wraps.
+class _LogRowSelection extends StatefulWidget {
+  const _LogRowSelection({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<_LogRowSelection> createState() => _LogRowSelectionState();
+}
+
+class _LogRowSelectionState extends State<_LogRowSelection> {
+  final _delegate = _LogRowSelectionDelegate();
+
+  @override
+  void dispose() {
+    _delegate.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      SelectionContainer(delegate: _delegate, child: widget.child);
+}
+
+class _LogRowSelectionDelegate extends StaticSelectionContainerDelegate {
+  @override
+  SelectionResult handleSelectParagraph(SelectParagraphSelectionEvent event) =>
+      handleSelectAll(const SelectAllSelectionEvent());
+
+  @override
+  SelectedContent? getSelectedContent() {
+    final fields = [
+      for (final selectable in selectables)
+        if (selectable.getSelectedContent()?.plainText case final String text)
+          if (text.isNotEmpty) text,
+    ];
+    if (fields.isEmpty) return null;
+    final last = selectables
+        .where((child) => child.contentLength > 0)
+        .lastOrNull;
+    final range = last?.getSelection();
+    final reachesEnd =
+        range != null &&
+        (range.startOffset == last!.contentLength ||
+            range.endOffset == last.contentLength);
+    return SelectedContent(
+      plainText: '${fields.join(' ')}${reachesEnd ? '\n' : ''}',
+    );
+  }
+}
+
 class _LogColumns extends StatelessWidget {
   const _LogColumns({
     required this.time,
@@ -878,10 +915,8 @@ class _LogColumns extends StatelessWidget {
     required this.level,
     required this.tag,
     required this.message,
-    this.action,
   });
   final Widget time, pid, level, tag, message;
-  final Widget? action;
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
@@ -895,8 +930,6 @@ class _LogColumns extends StatelessWidget {
           SizedBox(width: compact ? 75 : 110, child: tag),
           const SizedBox(width: 8),
           Expanded(child: message),
-          const SizedBox(width: 4),
-          SizedBox(width: 28, height: 24, child: action),
         ],
       );
     },
