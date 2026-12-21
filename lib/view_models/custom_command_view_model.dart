@@ -206,6 +206,22 @@ class CustomCommandViewModel extends Notifier<CustomCommandState> {
     if (ref.mounted && state.draft.templateId == template.id) newDraft();
   }
 
+  Future<CommandTemplateImportResult> importTemplates(String path) async {
+    if (state.saving) throw StateError('正在处理模板，请稍候。');
+    final repository = ref.read(appServicesProvider).commandTemplates;
+    state = state.copyWith(saving: true);
+    try {
+      return await repository.importFile(path);
+    } finally {
+      if (ref.mounted) state = state.copyWith(saving: false);
+    }
+  }
+
+  Future<void> exportTemplates(String path, {CommandTemplate? template}) => ref
+      .read(appServicesProvider)
+      .commandTemplates
+      .exportFile(path, template: template);
+
   void execute() {
     final draft = state.draft;
     final validation = draft.validation;

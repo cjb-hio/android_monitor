@@ -11,6 +11,10 @@ import '../models/device.dart';
 import '../services/command_parser.dart';
 import '../view_models/custom_command_view_model.dart';
 
+const _templateFileTypes = [
+  XTypeGroup(label: 'JSON 模板文件', extensions: ['json']),
+];
+
 class CustomCommandPage extends ConsumerStatefulWidget {
   const CustomCommandPage({super.key, this.device});
 
@@ -265,6 +269,30 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage>
     }
   }
 
+  Future<void> _importTemplates() => _run(() async {
+    final file = await openFile(acceptedTypeGroups: _templateFileTypes);
+    if (file == null || !mounted) return;
+    final result = await _viewModel.importTemplates(file.path);
+    final summary = [
+      '已导入 ${result.added} 个模板',
+      if (result.skipped > 0) '跳过 ${result.skipped} 个重复模板',
+      if (result.conflicts > 0) '${result.conflicts} 个冲突模板已另存',
+    ].join('，');
+    _notice('$summary。');
+  });
+
+  Future<void> _exportTemplates([CommandTemplate? template]) => _run(() async {
+    final location = await getSaveLocation(
+      suggestedName: template == null
+          ? 'adb-command-templates.json'
+          : 'adb-template-${template.id.replaceAll(RegExp(r'[^a-zA-Z0-9._-]'), '_')}.json',
+      acceptedTypeGroups: _templateFileTypes,
+    );
+    if (location == null || !mounted) return;
+    await _viewModel.exportTemplates(location.path, template: template);
+    _notice(template == null ? '全部命令模板已导出。' : '命令模板已导出。');
+  });
+
   Future<void> _copy(CommandTaskResult result) => _run(() async {
     await Clipboard.setData(ClipboardData(text: result.outputText));
     _notice('已复制命令输出。');
@@ -341,6 +369,9 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage>
       onSelect: viewModel.selectTemplate,
       onDuplicate: _duplicateTemplate,
       onDelete: _delete,
+      onImport: _importTemplates,
+      onExportAll: _exportTemplates,
+      onExport: _exportTemplates,
       onReload: viewModel.reloadTemplates,
     );
     final workspace = LayoutBuilder(
@@ -443,7 +474,7 @@ class _CustomCommandPageState extends ConsumerState<CustomCommandPage>
   }
 }
 
-enum _TemplateAction { edit, duplicate, delete }
+enum _TemplateAction { edit, duplicate, export, delete }
 
 class _TemplatePanel extends StatelessWidget {
   const _TemplatePanel({
@@ -455,18 +486,23 @@ class _TemplatePanel extends StatelessWidget {
     required this.onSelect,
     required this.onDuplicate,
     required this.onDelete,
+    required this.onImport,
+    required this.onExportAll,
+    required this.onExport,
     required this.onReload,
   });
   final CustomCommandState state;
   final bool collapsed;
   final VoidCallback onToggle;
-  final VoidCallback onNew;
+  final VoidCallback onNew, onImport, onExportAll;
   final ValueChanged<String> onSearch;
-  final ValueChanged<CommandTemplate> onSelect, onDuplicate, onDelete;
+  final ValueChanged<CommandTemplate> onSelect, onDuplicate, onDelete, onExport;
   final VoidCallback onReload;
 
   @override
   Widget build(BuildContext context) {
+    final canImport = !state.saving;
+    final canExport = !state.saving && state.templates.loaded;
     if (collapsed) {
       return _Panel(
         child: Column(
@@ -480,6 +516,16 @@ class _TemplatePanel extends StatelessWidget {
               tooltip: '新建命令模板',
               onPressed: state.saving ? null : onNew,
               icon: const Icon(Icons.add_rounded),
+            ),
+            IconButton(
+              tooltip: '导入命令模板',
+              onPressed: canImport ? onImport : null,
+              icon: const Icon(Icons.file_open_outlined),
+            ),
+            IconButton(
+              tooltip: '导出全部模板',
+              onPressed: canExport ? onExportAll : null,
+              icon: const Icon(Icons.save_alt_rounded),
             ),
           ],
         ),
@@ -598,6 +644,8 @@ class _TemplatePanel extends StatelessWidget {
                                 onSelect(template);
                               case _TemplateAction.duplicate:
                                 onDuplicate(template);
+                              case _TemplateAction.export:
+                                onExport(template);
                               case _TemplateAction.delete:
                                 onDelete(template);
                             }
@@ -612,6 +660,10 @@ class _TemplatePanel extends StatelessWidget {
                               child: Text('复制为新模板'),
                             ),
                             PopupMenuItem(
+                              value: _TemplateAction.export,
+                              child: Text('导出模板'),
+                            ),
+                            PopupMenuItem(
                               value: _TemplateAction.delete,
                               child: Text('删除'),
                             ),
@@ -620,6 +672,40 @@ class _TemplatePanel extends StatelessWidget {
                       );
                     },
                   ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Tooltip(
+                    message: '导入命令模板',
+                    child: TextButton.icon(
+                      onPressed: canImport ? onImport : null,
+                      icon: const Icon(Icons.file_open_outlined, size: 17),
+                      label: const Text('导入'),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Tooltip(
+                    message: '导出全部模板',
+                    child: TextButton.icon(
+                      onPressed: canExport ? onExportAll : null,
+                      icon: const Icon(Icons.save_alt_rounded, size: 17),
+                      label: const Text('导出'),
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
         ],
       ),

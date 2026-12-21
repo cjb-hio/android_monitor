@@ -1,11 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/custom_command.dart';
 import 'command_parser.dart';
+import 'local_file_commit.dart';
+
+typedef CommandTemplateImportResult = ({int added, int skipped, int conflicts});
 
 class CommandTemplateRepository {
   static const _key = 'custom_command_templates';
@@ -86,6 +91,11 @@ class CommandTemplateRepository {
     if (!_closing) _updates.add(snapshot);
   }
 
+  static Map<String, Object> _document(Iterable<CommandTemplate> templates) => {
+    'schemaVersion': _version,
+    'templates': templates.map((template) => template.toJson()).toList(),
+  };
+
   static void _validateMetadata(String name, int timeoutSeconds) {
     if (name.trim().isEmpty) throw const FormatException('请输入模板名称。');
     if (timeoutSeconds < 1 || timeoutSeconds > maxTimeoutSeconds) {
@@ -100,13 +110,7 @@ class CommandTemplateRepository {
       if (!_snapshot.loaded) throw StateError(_snapshot.error ?? '命令模板尚未加载。');
       final templates = List<CommandTemplate>.of(_snapshot.templates);
       final result = change(templates);
-      await _preferences.setString(
-        _key,
-        jsonEncode({
-          'schemaVersion': _version,
-          'templates': templates.map((template) => template.toJson()).toList(),
-        }),
-      );
+      await _preferences.setString(_key, jsonEncode(_document(templates)));
       _publish(
         CommandTemplateSnapshot(
           templates: List.unmodifiable(templates),
@@ -149,6 +153,92 @@ class CommandTemplateRepository {
 
   Future<void> delete(String id) => _write(
     (templates) => templates.removeWhere((template) => template.id == id),
+  );
+
+  Future<void> exportFile(String path, {CommandTemplate? template}) async {
+    await load();
+    await _writes;
+    if (!_snapshot.loaded) throw StateError(_snapshot.error ?? '命令模板尚未加载。');
+    final templates = template == null ? _snapshot.templates : [template];
+    final json = const JsonEncoder.withIndent(
+      '  ',
+    ).convert(_document(templates));
+    final destination = File(path);
+    final overwrite = await destination.exists();
+    final temporaryDirectory = await destination.parent.createTemp(
+      '.adb-templates-',
+    );
+    try {
+      final temporary = File(p.join(temporaryDirectory.path, 'templates.json'));
+      await temporary.writeAsString(json, flush: true);
+      await commitLocalFile(
+        temporary.path,
+        destination.path,
+        overwrite: overwrite,
+      );
+    } finally {
+      await temporaryDirectory.delete(recursive: true);
+    }
+  }
+
+  Future<CommandTemplateImportResult> importFile(String path) async {
+    final raw = await File(path).readAsString();
+    final List<CommandTemplate> incoming;
+    try {
+      incoming = _decode(raw);
+      for (final template in incoming) {
+        if (template.id.trim().isEmpty ||
+            template.command.trim().isEmpty ||
+            template.command.contains('\u0000')) {
+          throw const FormatException('模板 ID 或命令内容无效。');
+        }
+      }
+    } on FormatException catch (error) {
+      throw FormatException('模板文件无效：${error.message}');
+    } on TypeError {
+      throw const FormatException('模板文件字段格式不正确。');
+    }
+
+    return _write((templates) {
+      final ids = templates.map((template) => template.id).toSet();
+      final content = templates.map(_contentOf).toSet();
+      final added = <CommandTemplate>[];
+      var skipped = 0;
+      var conflicts = 0;
+      for (final template in incoming) {
+        if (!content.add(_contentOf(template))) {
+          skipped++;
+          continue;
+        }
+        if (ids.add(template.id)) {
+          added.add(template);
+          continue;
+        }
+        conflicts++;
+        String id;
+        do {
+          id = _newId();
+        } while (!ids.add(id));
+        added.add(
+          CommandTemplate(
+            id: id,
+            name: template.name,
+            description: template.description,
+            command: template.command,
+            timeoutSeconds: template.timeoutSeconds,
+          ),
+        );
+      }
+      templates.insertAll(0, added);
+      return (added: added.length, skipped: skipped, conflicts: conflicts);
+    });
+  }
+
+  static (String, String, String, int) _contentOf(CommandTemplate template) => (
+    template.name,
+    template.description,
+    template.command,
+    template.timeoutSeconds,
   );
 
   String _newId() {
