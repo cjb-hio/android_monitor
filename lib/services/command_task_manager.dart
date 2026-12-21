@@ -4,24 +4,19 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../models/custom_command.dart';
-import '../models/device.dart';
 import 'adb_service.dart';
 import 'command_parser.dart';
 
 class CommandTaskManager {
-  CommandTaskManager(this.adb, this._devices);
+  CommandTaskManager(this.adb);
 
   final AdbService adb;
-  final DeviceSnapshot Function() _devices;
   final _queues = <String?, _CommandQueue>{};
   final _updates = StreamController<String?>.broadcast();
   var _nextId = 0;
   bool _closing = false;
 
   Stream<String?> get updates => _updates.stream;
-  Iterable<AndroidDevice> get retainedDevices =>
-      _queues.values.map((queue) => queue.device).nonNulls;
-
   CommandTaskSnapshot snapshot(String? serial) {
     final queue = _queues[serial];
     if (queue == null) return const CommandTaskSnapshot();
@@ -60,10 +55,7 @@ class CommandTaskManager {
       workingDirectory: workingDirectory,
       timeout: Duration(seconds: timeoutSeconds),
     );
-    final queue = _queues.putIfAbsent(
-      serial,
-      () => _CommandQueue(_devices().find(serial)),
-    );
+    final queue = _queues.putIfAbsent(serial, _CommandQueue.new);
     queue.pending.add(_CommandWork(task));
     _publish(serial);
     _start(serial, queue);
@@ -261,8 +253,6 @@ class CommandTaskManager {
 }
 
 class _CommandQueue {
-  _CommandQueue(this.device);
-  final AndroidDevice? device;
   final pending = Queue<_CommandWork>();
   final results = <CommandTaskResult>[];
   _CommandWork? active;

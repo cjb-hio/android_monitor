@@ -39,7 +39,17 @@ class LogEntry {
 
   bool get formatted => pid != null;
 
-  LogEntry append(String line) => LogEntry(
+  LogEntry append(String line) =>
+      _withContent(id: id, message: '$message\n$line', raw: '$raw\n$line');
+
+  LogEntry continuation(int id, String line) =>
+      _withContent(id: id, message: line, raw: line);
+
+  LogEntry _withContent({
+    required int id,
+    required String message,
+    required String raw,
+  }) => LogEntry(
     id: id,
     time: time,
     pid: pid,
@@ -49,8 +59,8 @@ class LogEntry {
     processName: processName,
     level: level,
     tag: tag,
-    message: '$message\n$line',
-    raw: '$raw\n$line',
+    message: message,
+    raw: raw,
   );
 
   bool matchesApp(InstalledApp app) {

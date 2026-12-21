@@ -16,6 +16,10 @@ class LogSessionManager {
   }
 
   static const maxEntries = 20000;
+  static const _maxCachedCharacters = 32 * 1024 * 1024;
+  static const _maxMessageCharacters = 32 * 1024;
+  static const _parseBatchSize = 256;
+  static const _publishInterval = Duration(milliseconds: 200);
   final LogcatService service;
   final AppRepository applications;
   final _sessions = <String, _LogSession>{};
@@ -26,10 +30,6 @@ class LogSessionManager {
   Stream<String> get updates => _updates.stream;
   LogSessionSnapshot snapshot(String serial) =>
       _sessions[serial]?.snapshot ?? const LogSessionSnapshot();
-
-  Iterable<AndroidDevice> get retainedDevices => _sessions.values
-      .where((session) => session.entries.isNotEmpty)
-      .map((session) => session.device);
 
   void start(AndroidDevice device) {
     if (_closing || !applications.canQuery(device.serial)) {
@@ -63,6 +63,8 @@ class LogSessionManager {
     final session = _sessions[serial];
     if (session == null) return;
     session.entries.clear();
+    session.cachedCharacters = 0;
+    session.entriesDirty = true;
     session.dropped = 0;
     _publish(session);
   }
@@ -70,7 +72,7 @@ class LogSessionManager {
   void _updateApps(String serial) {
     final session = _sessions[serial];
     final apps = applications.snapshot(serial).data?.apps;
-    if (session != null && apps != null) {
+    if (session != null && apps != null && !identical(session.apps, apps)) {
       session.apps = apps;
       _publish(session);
     }
@@ -109,11 +111,17 @@ class LogSessionManager {
         var parsedLogs = false;
         var continuation = false;
         Future<void> readLogs() async {
+          var batchSize = 0;
           await for (final line
               in process.stdout
                   .transform(const Utf8Decoder(allowMalformed: true))
                   .transform(const LineSplitter())) {
             if (session.stopStatus != null) continue;
+            if (++batchSize >= _parseBatchSize) {
+              batchSize = 0;
+              await Future<void>.delayed(Duration.zero);
+              if (session.stopStatus != null) continue;
+            }
             final parsed = service.parse(
               line,
               session.nextId++,
@@ -136,9 +144,17 @@ class LogSessionManager {
             } else if (continuation &&
                 session.entries.isNotEmpty &&
                 session.entries.last.formatted) {
-              final previous = session.entries.removeLast();
-              session.entries.addLast(previous.append(line));
-              _schedulePublish(session);
+              final previous = session.entries.last;
+              if (previous.message.length + line.length + 1 >
+                  _maxMessageCharacters) {
+                _append(session, previous.continuation(session.nextId++, line));
+              } else {
+                session.entries.removeLast();
+                session.entries.addLast(previous.append(line));
+                session.cachedCharacters += 2 * (line.length + 1);
+                _trim(session);
+                _schedulePublish(session);
+              }
             } else if (line.isNotEmpty) {
               if (unparsed.length == 12) unparsed.removeFirst();
               unparsed.add(line);
@@ -229,34 +245,48 @@ class LogSessionManager {
   }
 
   void _append(_LogSession session, LogEntry entry) {
-    if (session.entries.length >= maxEntries) {
-      session.entries.removeFirst();
-      session.dropped++;
-    }
     session.entries.addLast(entry);
+    session.cachedCharacters += entry.raw.length + entry.message.length;
+    _trim(session);
     _schedulePublish(session);
   }
 
+  void _trim(_LogSession session) {
+    while (session.entries.length > maxEntries ||
+        (session.entries.length > 1 &&
+            session.cachedCharacters > _maxCachedCharacters)) {
+      final removed = session.entries.removeFirst();
+      session.cachedCharacters -= removed.raw.length + removed.message.length;
+      session.dropped++;
+    }
+  }
+
   void _schedulePublish(_LogSession session) {
-    session.publishTimer ??= Timer(
-      const Duration(milliseconds: 100),
-      () => _publish(session),
-    );
+    session.entriesDirty = true;
+    session.publishTimer ??= Timer(_publishInterval, () => _publish(session));
   }
 
   void _publish(_LogSession session) {
     session.publishTimer?.cancel();
     session.publishTimer = null;
+    final previous = session.snapshot;
+    final entries = session.entriesDirty
+        ? List<LogEntry>.unmodifiable(session.entries)
+        : previous.entries;
     session.snapshot = LogSessionSnapshot(
       status: session.status,
-      entries: List.unmodifiable(session.entries),
+      entries: entries,
       apps: session.apps,
       dropped: session.dropped,
       error: session.error,
-      hasUnattributedUid: session.entries.any(
-        (entry) => entry.formatted && (entry.uid == null || entry.uidEstimated),
-      ),
+      hasUnattributedUid: session.entriesDirty
+          ? entries.any(
+              (entry) =>
+                  entry.formatted && (entry.uid == null || entry.uidEstimated),
+            )
+          : previous.hasUnattributedUid,
     );
+    session.entriesDirty = false;
     _updates.add(session.device.serial);
   }
 
@@ -316,6 +346,8 @@ class _LogSession {
   LogCaptureStatus? stopStatus;
   String? error;
   int dropped = 0;
+  int cachedCharacters = 0;
+  bool entriesDirty = false;
   int nextId = 0;
   Process? process;
   Future<void>? capture;

@@ -23,9 +23,6 @@ class FileTaskManager {
   bool _closing = false;
 
   Stream<String> get updates => _updates.stream;
-  Iterable<AndroidDevice> get retainedDevices =>
-      _devices.values.map((queue) => queue.device);
-
   FileTaskSnapshot snapshot(String serial) {
     final queue = _devices[serial];
     if (queue == null) return const FileTaskSnapshot();
@@ -139,10 +136,7 @@ class FileTaskManager {
         }
       }
     }
-    final queue = _devices.putIfAbsent(
-      task.serial,
-      () => _FileQueue(repository.device(task.serial)!),
-    );
+    final queue = _devices.putIfAbsent(task.serial, _FileQueue.new);
     queue.pending.add(_FileWork(task));
     _publish(task.serial);
     _start(task.serial, queue);
@@ -632,8 +626,6 @@ class _FileWork {
 }
 
 class _FileQueue {
-  _FileQueue(this.device);
-  final AndroidDevice device;
   final pending = Queue<_FileWork>();
   final results = <FileTaskResult>[];
   _FileWork? active;

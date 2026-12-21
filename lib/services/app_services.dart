@@ -30,7 +30,7 @@ class AppServices {
       files,
       FileTaskManager(files),
       CommandTemplateRepository(),
-      CommandTaskManager(adb, () => devices.snapshot),
+      CommandTaskManager(adb),
     );
   }
 

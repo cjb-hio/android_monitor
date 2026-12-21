@@ -38,7 +38,7 @@ class DeviceViewModel extends Notifier<DeviceViewState> {
       unawaited(devices.cancel());
       unawaited(projections.cancel());
     });
-    final snapshot = _withRetainedDevices(services.devices.snapshot);
+    final snapshot = services.devices.snapshot;
     return (
       snapshot: snapshot,
       selectedSerial: snapshot.devices.firstOrNull?.serial,
@@ -48,7 +48,6 @@ class DeviceViewModel extends Notifier<DeviceViewState> {
   }
 
   void _onDevices(DeviceSnapshot snapshot) {
-    snapshot = _withRetainedDevices(snapshot);
     final selected =
         snapshot.find(state.selectedSerial)?.serial ??
         snapshot.devices.firstOrNull?.serial;
@@ -57,32 +56,6 @@ class DeviceViewModel extends Notifier<DeviceViewState> {
       selectedSerial: selected,
       projections: state.projections,
       disconnectingSerial: state.disconnectingSerial,
-    );
-  }
-
-  DeviceSnapshot _withRetainedDevices(DeviceSnapshot snapshot) {
-    final retained = {
-      for (final device in [
-        ..._services.logs.retainedDevices,
-        ..._services.fileTasks.retainedDevices,
-        ..._services.commandTasks.retainedDevices,
-      ])
-        if (snapshot.find(device.serial) == null) device.serial: device,
-    }.values;
-    return DeviceSnapshot(
-      devices: List.unmodifiable([
-        ...snapshot.devices,
-        for (final device in retained)
-          (
-            serial: device.serial,
-            name: device.name,
-            status: ConnectionStatus.offline,
-            kind: device.kind,
-            rawStatus: 'offline',
-          ),
-      ]),
-      error: snapshot.error,
-      loading: snapshot.loading,
     );
   }
 

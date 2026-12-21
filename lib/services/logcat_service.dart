@@ -31,6 +31,7 @@ class LogcatService {
   static final _prefix = RegExp(
     r'^((?:\d{4}-)?\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)\s+(?:(\S+)\s+)?(\d+)\s+(\d+)\s+([VDIWEFAS])\s+(.*?): (.*)$',
   );
+  static final _appUserPattern = RegExp(r'^u(\d+)_a(\d+)$');
 
   LogEntry? parse(String line, int id, Map<int, LogProcessInfo> processes) {
     final match = _prefix.firstMatch(line);
@@ -64,7 +65,7 @@ class LogcatService {
     if (value == null) return null;
     final number = int.tryParse(value);
     if (number != null && number >= 0) return number;
-    final appUser = RegExp(r'^u(\d+)_a(\d+)$').firstMatch(value);
+    final appUser = _appUserPattern.firstMatch(value);
     if (appUser != null) {
       return int.parse(appUser[1]!) * 100000 + 10000 + int.parse(appUser[2]!);
     }

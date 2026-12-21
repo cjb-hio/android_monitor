@@ -54,8 +54,9 @@ class LogcatState {
   final String? appsError;
   final _LogFindMatcher? _findMatcher;
 
-  InstalledApp? get selectedApp =>
-      apps.where((app) => app.packageName == selectedPackage).firstOrNull;
+  late final InstalledApp? selectedApp = apps
+      .where((app) => app.packageName == selectedPackage)
+      .firstOrNull;
 
   late final RegExp? searchPattern = keyword.trim().isEmpty
       ? null

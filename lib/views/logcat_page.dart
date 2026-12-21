@@ -33,10 +33,11 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
   final _list = ListController();
   final _findController = TextEditingController();
   final _findFocus = FocusNode();
-  bool _followScheduled = false;
+  bool _scrollUpdateScheduled = false;
   bool _findVisible = false;
   _FindSelection? _activeFind;
   BuildContext? _activeTextContext;
+  LogcatState? _renderedLogState;
 
   LogcatState get _state => ref.read(logcatProvider(widget.device.serial));
   LogcatViewModel get _viewModel =>
@@ -60,26 +61,23 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
   }
 
   void _follow() {
-    if (_followScheduled) return;
-    _followScheduled = true;
+    if (_scrollUpdateScheduled) return;
+    _scrollUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _followScheduled = false;
-      if (mounted &&
-          _scroll.hasClients &&
-          _list.isAttached &&
-          _list.numberOfItems > 0 &&
-          _state.autoScroll) {
-        _list.jumpToItem(
-          index: _list.numberOfItems - 1,
-          scrollController: _scroll,
-          alignment: 1,
-        );
+      _scrollUpdateScheduled = false;
+      if (!mounted || !_scroll.hasClients || !_state.autoScroll) return;
+      final position = _scroll.position;
+      if (!position.hasContentDimensions) return;
+      final end = position.maxScrollExtent;
+      if (end.isFinite && (end - position.pixels).abs() > 1) {
+        _scroll.jumpTo(end);
       }
     });
   }
 
   void _preservePosition(LogcatState previous, LogcatState next) {
-    if (!_scroll.hasClients ||
+    if (_scrollUpdateScheduled ||
+        !_scroll.hasClients ||
         !_list.isAttached ||
         previous.session.dropped == next.session.dropped ||
         previous.selectedPackage != next.selectedPackage ||
@@ -90,7 +88,9 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
     final oldEntries = previous.visibleEntries;
     if (range == null || range.$1 >= oldEntries.length) return;
     final id = oldEntries[range.$1].id;
+    _scrollUpdateScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scrollUpdateScheduled = false;
       if (!mounted ||
           !_scroll.hasClients ||
           !_list.isAttached ||
@@ -334,6 +334,39 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
     return -1;
   }
 
+  void _syncLogExtents(LogcatState state) {
+    final previous = _renderedLogState;
+    _renderedLogState = state;
+    final entries = state.visibleEntries;
+    if (previous == null ||
+        entries.isEmpty ||
+        !_list.isAttached ||
+        _list.isLocked) {
+      return;
+    }
+    final before = previous.visibleEntries;
+    if (identical(before, entries) || before.isEmpty) return;
+    if (previous.keyword != state.keyword ||
+        previous.selectedPackage != state.selectedPackage ||
+        previous.selectedApp != state.selectedApp ||
+        _list.numberOfItems != before.length) {
+      _list.invalidateAllExtents();
+      return;
+    }
+    if (before.first.id == entries.first.id) return;
+
+    // Once the rolling buffer evicts old records, cached heights move with
+    // the surviving entries rather than staying at their previous indices.
+    final removed = _entryIndex(before, entries.first.id);
+    if (removed < 0 || removed > 64) {
+      _list.invalidateAllExtents();
+      return;
+    }
+    for (var i = 0; i < removed; i++) {
+      _list.removeItem(0);
+    }
+  }
+
   Future<void> _export(List<LogEntry> entries) async {
     if (entries.isEmpty) return;
     try {
@@ -372,7 +405,25 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
   @override
   Widget build(BuildContext context) {
     final provider = logcatProvider(widget.device.serial);
-    final state = ref.watch(provider);
+    final controls = ref.watch(
+      provider.select(
+        (state) => (
+          status: state.session.status,
+          active: state.session.active,
+          error: state.session.error,
+          hasEntries: state.session.entries.isNotEmpty,
+          hasVisibleEntries: state.visibleEntries.isNotEmpty,
+          hasUnattributedUid: state.session.hasUnattributedUid,
+          selectedApp: state.selectedApp,
+          selectedPackage: state.selectedPackage,
+          apps: state.apps,
+          appsLoading: state.appsLoading,
+          appsError: state.appsError,
+          keyword: state.keyword,
+          autoScroll: state.autoScroll,
+        ),
+      ),
+    );
     final viewModel = ref.read(provider.notifier);
     ref.listen(provider, (previous, next) {
       if (next.autoScroll) {
@@ -387,15 +438,11 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
         _preservePosition(previous, next);
       }
     });
-    final session = state.session;
-    final entries = state.visibleEntries;
-    final pattern = state.findPattern ?? state.searchPattern;
-    final findRow = _activeRow(state);
     final connected =
         widget.available && widget.device.status == ConnectionStatus.connected;
     final colors = Theme.of(context).colorScheme;
-    final app = state.selectedApp;
-    final status = switch (session.status) {
+    final app = controls.selectedApp;
+    final status = switch (controls.status) {
       LogCaptureStatus.idle => '等待开始采集',
       LogCaptureStatus.starting => '正在启动',
       LogCaptureStatus.running => '正在采集',
@@ -416,7 +463,7 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               FilledButton.icon(
-                onPressed: connected && !session.active
+                onPressed: connected && !controls.active
                     ? () {
                         try {
                           viewModel.start(widget.device);
@@ -430,27 +477,31 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
               ),
               OutlinedButton.icon(
                 onPressed:
-                    session.status == LogCaptureStatus.starting ||
-                        session.status == LogCaptureStatus.running
+                    controls.status == LogCaptureStatus.starting ||
+                        controls.status == LogCaptureStatus.running
                     ? viewModel.stop
                     : null,
                 icon: const Icon(Icons.stop_rounded, size: 19),
                 label: const Text('停止'),
               ),
               OutlinedButton.icon(
-                onPressed: session.entries.isNotEmpty ? viewModel.clear : null,
+                onPressed: controls.hasEntries ? viewModel.clear : null,
                 icon: const Icon(Icons.clear_all_rounded, size: 20),
                 label: const Text('清空'),
               ),
               PopupMenuButton<bool>(
-                enabled: session.entries.isNotEmpty,
+                enabled: controls.hasEntries,
                 tooltip: '导出日志',
-                onSelected: (filtered) =>
-                    _export(filtered ? entries : session.entries),
+                onSelected: (filtered) {
+                  final current = _state;
+                  _export(
+                    filtered ? current.visibleEntries : current.session.entries,
+                  );
+                },
                 itemBuilder: (_) => [
                   PopupMenuItem(
                     value: true,
-                    enabled: entries.isNotEmpty,
+                    enabled: controls.hasVisibleEntries,
                     child: const Text('导出当前筛选结果'),
                   ),
                   const PopupMenuItem(value: false, child: Text('导出全部缓存日志')),
@@ -466,7 +517,7 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                       Icon(
                         Icons.download_rounded,
                         size: 19,
-                        color: session.entries.isEmpty
+                        color: !controls.hasEntries
                             ? colors.outline
                             : colors.primary,
                       ),
@@ -474,7 +525,7 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                       Text(
                         '导出日志',
                         style: TextStyle(
-                          color: session.entries.isEmpty
+                          color: !controls.hasEntries
                               ? colors.outline
                               : colors.primary,
                           fontWeight: FontWeight.w600,
@@ -501,7 +552,7 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                 DropdownMenu<String>(
                   width: constraints.maxWidth >= 660 ? 235 : 210,
                   menuHeight: 320,
-                  initialSelection: state.selectedPackage,
+                  initialSelection: controls.selectedPackage,
                   enableFilter: true,
                   enableSearch: true,
                   requestFocusOnTap: true,
@@ -514,29 +565,29 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                   },
                   dropdownMenuEntries: [
                     const DropdownMenuEntry(value: '', label: '全部应用'),
-                    for (final app in state.apps)
+                    for (final app in controls.apps)
                       DropdownMenuEntry(
                         value: app.packageName,
                         label: app.packageName,
                       ),
                   ],
                 ),
-                if (state.appsLoading)
+                if (controls.appsLoading)
                   const SizedBox(
                     width: 15,
                     height: 15,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   ),
-                if (state.appsError != null)
+                if (controls.appsError != null)
                   IconButton(
                     onPressed: connected ? viewModel.refreshApps : null,
-                    tooltip: '应用列表读取失败，点击重试：${state.appsError}',
+                    tooltip: '应用列表读取失败，点击重试：${controls.appsError}',
                     icon: const Icon(Icons.refresh_rounded, size: 19),
                   ),
                 SizedBox(
                   width: constraints.maxWidth >= 660 ? 232 : 198,
                   child: TextFormField(
-                    initialValue: state.keyword,
+                    initialValue: controls.keyword,
                     onChanged: viewModel.search,
                     decoration: const InputDecoration(
                       isDense: true,
@@ -550,7 +601,7 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Switch(
-                      value: state.autoScroll,
+                      value: controls.autoScroll,
                       onChanged: viewModel.setAutoScroll,
                     ),
                     const SizedBox(width: 5),
@@ -561,45 +612,58 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
-            children: [
-              Icon(
-                Icons.circle,
-                size: 8,
-                color: session.status == LogCaptureStatus.running
-                    ? colors.primary
-                    : session.status == LogCaptureStatus.failed
-                    ? colors.error
-                    : colors.outline,
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  '$status · ${entries.length} / ${session.entries.length} 条',
-                  style: Theme.of(context).textTheme.labelLarge,
+          Consumer(
+            builder: (context, ref, _) {
+              final counts = ref.watch(
+                provider.select(
+                  (state) => (
+                    visible: state.visibleEntries.length,
+                    total: state.session.entries.length,
+                    dropped: state.session.dropped,
+                  ),
                 ),
-              ),
-              if (session.dropped > 0)
-                Text(
-                  '已淘汰 ${session.dropped} 条',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-            ],
+              );
+              return Row(
+                children: [
+                  Icon(
+                    Icons.circle,
+                    size: 8,
+                    color: controls.status == LogCaptureStatus.running
+                        ? colors.primary
+                        : controls.status == LogCaptureStatus.failed
+                        ? colors.error
+                        : colors.outline,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      '$status · ${counts.visible} / ${counts.total} 条',
+                      style: Theme.of(context).textTheme.labelLarge,
+                    ),
+                  ),
+                  if (counts.dropped > 0)
+                    Text(
+                      '已淘汰 ${counts.dropped} 条',
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                ],
+              );
+            },
           ),
-          if (session.error != null)
+          if (controls.error != null)
             Padding(
               padding: const EdgeInsets.only(top: 6),
               child: Tooltip(
-                message: session.error!,
+                message: controls.error!,
                 child: Text(
-                  session.error!,
+                  controls.error!,
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: TextStyle(color: colors.error, fontSize: 12),
                 ),
               ),
             ),
-          if (app != null && (app.uid == null || session.hasUnattributedUid))
+          if (app != null && (app.uid == null || controls.hasUnattributedUid))
             const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text(
@@ -608,7 +672,7 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
               ),
             ),
           if (app?.uid != null &&
-              state.apps.where((item) => item.uid == app!.uid).length > 1)
+              controls.apps.where((item) => item.uid == app!.uid).length > 1)
             const Padding(
               padding: EdgeInsets.only(top: 6),
               child: Text(
@@ -618,15 +682,20 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
             ),
           const SizedBox(height: 10),
           if (_findVisible) ...[
-            _FindBar(
-              controller: _findController,
-              focus: _findFocus,
-              count: state.findCount,
-              active: _activeOrdinal(state),
-              onChanged: _findChanged,
-              onPrevious: () => _navigateFind(-1),
-              onNext: () => _navigateFind(1),
-              onClose: _closeFind,
+            Consumer(
+              builder: (context, ref, _) {
+                final state = ref.watch(provider);
+                return _FindBar(
+                  controller: _findController,
+                  focus: _findFocus,
+                  count: state.findCount,
+                  active: _activeOrdinal(state),
+                  onChanged: _findChanged,
+                  onPrevious: () => _navigateFind(-1),
+                  onNext: () => _navigateFind(1),
+                  onClose: _closeFind,
+                );
+              },
             ),
             const SizedBox(height: 8),
           ],
@@ -657,124 +726,13 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
                   ),
                   const Divider(height: 1),
                   Expanded(
-                    child: entries.isEmpty
-                        ? Center(
-                            child: Text(
-                              session.entries.isNotEmpty
-                                  ? '没有匹配的日志'
-                                  : session.active
-                                  ? '等待日志输出…'
-                                  : '点击「开始」采集日志。',
-                            ),
-                          )
-                        : SelectionArea(
-                            onSelectionChanged: (content) {
-                              if (content != null &&
-                                  content.plainText.isNotEmpty &&
-                                  _state.autoScroll) {
-                                viewModel.setAutoScroll(false);
-                              }
-                            },
-                            child: Scrollbar(
-                              controller: _scroll,
-                              child: NotificationListener<ScrollNotification>(
-                                onNotification: (notification) {
-                                  if (_state.autoScroll &&
-                                      notification is UserScrollNotification &&
-                                      notification.direction ==
-                                          ScrollDirection.forward) {
-                                    viewModel.setAutoScroll(false);
-                                  }
-                                  return false;
-                                },
-                                child: SuperListView.builder(
-                                  key: PageStorageKey(
-                                    'log-list-${widget.device.serial}',
-                                  ),
-                                  controller: _scroll,
-                                  listController: _list,
-                                  itemCount: entries.length,
-                                  findChildIndexCallback: (key) {
-                                    if (key is! ValueKey<int>) return null;
-                                    final index = _entryIndex(
-                                      entries,
-                                      key.value,
-                                    );
-                                    return index < 0 ? null : index;
-                                  },
-                                  itemBuilder: (context, index) {
-                                    final entry = entries[index];
-                                    final style = TextStyle(
-                                      fontSize: 12,
-                                      fontFamily: 'monospace',
-                                      color: _levelColor(colors, entry.level),
-                                    );
-                                    final active = findRow?.entryId == entry.id
-                                        ? _activeFind?.occurrence
-                                        : null;
-                                    final tagIndex =
-                                        active != null &&
-                                            active < findRow!.tagCount
-                                        ? active
-                                        : null;
-                                    final messageIndex =
-                                        active != null &&
-                                            active >= findRow!.tagCount
-                                        ? active - findRow.tagCount
-                                        : null;
-                                    return _LogRowSelection(
-                                      key: ValueKey(entry.id),
-                                      child: Container(
-                                        decoration: BoxDecoration(
-                                          color: active == null
-                                              ? null
-                                              : colors.primaryContainer
-                                                    .withValues(alpha: 0.35),
-                                          border: Border(
-                                            bottom: BorderSide(
-                                              color: Theme.of(
-                                                context,
-                                              ).dividerColor,
-                                              width: 0.5,
-                                            ),
-                                          ),
-                                        ),
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 9,
-                                          vertical: 7,
-                                        ),
-                                        child: _LogColumns(
-                                          time: Text(entry.time, style: style),
-                                          pid: Text(
-                                            entry.pid?.toString() ?? '',
-                                            style: style,
-                                          ),
-                                          level: Text(
-                                            entry.level,
-                                            style: style.copyWith(
-                                              fontWeight: FontWeight.w700,
-                                            ),
-                                          ),
-                                          tag: _logText(
-                                            entry.tag,
-                                            pattern,
-                                            style,
-                                            activeIndex: tagIndex,
-                                          ),
-                                          message: _logText(
-                                            entry.message,
-                                            pattern,
-                                            style,
-                                            activeIndex: messageIndex,
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
-                            ),
-                          ),
+                    child: Consumer(
+                      builder: (context, ref, _) => _buildLogList(
+                        context,
+                        ref.watch(provider),
+                        viewModel,
+                      ),
+                    ),
                   ),
                 ],
               ),
@@ -783,6 +741,144 @@ class _LogcatPageState extends ConsumerState<LogcatPage> {
         ],
       ),
     );
+  }
+
+  Widget _buildLogList(
+    BuildContext context,
+    LogcatState state,
+    LogcatViewModel viewModel,
+  ) {
+    _syncLogExtents(state);
+    final session = state.session;
+    final entries = state.visibleEntries;
+    final pattern = state.findPattern ?? state.searchPattern;
+    final findRow = _activeRow(state);
+    final colors = Theme.of(context).colorScheme;
+    return entries.isEmpty
+        ? Center(
+            child: Text(
+              session.entries.isNotEmpty
+                  ? '没有匹配的日志'
+                  : session.active
+                  ? '等待日志输出…'
+                  : '点击「开始」采集日志。',
+            ),
+          )
+        : SelectionArea(
+            onSelectionChanged: (content) {
+              if (content != null &&
+                  content.plainText.isNotEmpty &&
+                  _state.autoScroll) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && _state.autoScroll) {
+                    viewModel.setAutoScroll(false);
+                  }
+                });
+                WidgetsBinding.instance.ensureVisualUpdate();
+              }
+            },
+            child: NotificationListener<ScrollMetricsNotification>(
+              onNotification: (notification) {
+                if (_state.autoScroll && notification.metrics.extentAfter > 1) {
+                  _follow();
+                  WidgetsBinding.instance.ensureVisualUpdate();
+                }
+                return false;
+              },
+              child: Scrollbar(
+                controller: _scroll,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (_state.autoScroll &&
+                        notification is UserScrollNotification &&
+                        notification.direction == ScrollDirection.forward) {
+                      viewModel.setAutoScroll(false);
+                    }
+                    return false;
+                  },
+                  child: SuperListView.builder(
+                    key: PageStorageKey('log-list-${widget.device.serial}'),
+                    controller: _scroll,
+                    listController: _list,
+                    itemCount: entries.length,
+                    cacheExtent: 150,
+                    delayPopulatingCacheArea: true,
+                    findChildIndexCallback: (key) {
+                      if (key is! ValueKey<int>) return null;
+                      final index = _entryIndex(entries, key.value);
+                      return index < 0 ? null : index;
+                    },
+                    itemBuilder: (context, index) {
+                      final entry = entries[index];
+                      final style = TextStyle(
+                        fontSize: 12,
+                        fontFamily: 'monospace',
+                        color: _levelColor(colors, entry.level),
+                      );
+                      final active = findRow?.entryId == entry.id
+                          ? _activeFind?.occurrence
+                          : null;
+                      final tagIndex =
+                          active != null && active < findRow!.tagCount
+                          ? active
+                          : null;
+                      final messageIndex =
+                          active != null && active >= findRow!.tagCount
+                          ? active - findRow.tagCount
+                          : null;
+                      return _LogRowSelection(
+                        key: ValueKey(entry.id),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: active == null
+                                ? null
+                                : colors.primaryContainer.withValues(
+                                    alpha: 0.35,
+                                  ),
+                            border: Border(
+                              bottom: BorderSide(
+                                color: Theme.of(context).dividerColor,
+                                width: 0.5,
+                              ),
+                            ),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 7,
+                          ),
+                          child: _LogColumns(
+                            time: Text(entry.time, style: style),
+                            pid: Text(
+                              entry.pid?.toString() ?? '',
+                              style: style,
+                            ),
+                            level: Text(
+                              entry.level,
+                              style: style.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            tag: _logText(
+                              entry.tag,
+                              pattern,
+                              style,
+                              activeIndex: tagIndex,
+                            ),
+                            message: _logText(
+                              entry.message,
+                              pattern,
+                              style,
+                              activeIndex: messageIndex,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
   }
 }
 
